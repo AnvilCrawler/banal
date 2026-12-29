@@ -169,7 +169,7 @@ private:
     static ::banal::TypeReflection bs_reflect_##Type = ::banal::TypeReflection::Create<Type>( \
         #Type, { BS_MAKE_FIELD(Type, __VA_ARGS__)... });                             \
     static int bs_reflect_init_##Type = []() {                                       \
-        g_reflected<Type> = &bs_reflect_##Type;                                      \
-        ::banal::ReflectionRegistry::Get().Register(*bs_reflect_##Type);             \
+        ::g_reflected<Type> = &bs_reflect_##Type;                                    \
+        ::banal::ReflectionRegistry::Get().Register(bs_reflect_##Type);              \
         return 0;                                                                    \
     }();
