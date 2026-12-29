@@ -1,0 +1,27 @@
+# Build
+build/
+dist/
+*.o
+*.obj
+*.a
+*.so
+*.dylib
+*.exe
+
+# Banal cooked assets / pak
+*.pak
+cooked/
+
+# Editor
+*.bak
+*.tmp
+.vs/
+.vscode/
+.idea/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Vendored single-file headers are tracked on purpose (see third_party/).
+# Do NOT ignore third_party/.

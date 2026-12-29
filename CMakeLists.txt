@@ -1,0 +1,61 @@
+# Banal engine — top-level build.
+# Spec: 02-RepositoryLayout.md. Style: Hazel conventions (see 14-CodeStyle.md).
+cmake_minimum_required(VERSION 3.20)
+
+# ---------------------------------------------------------------------------
+# Project + language standard. C++20 is mandatory for the whole engine.
+# ---------------------------------------------------------------------------
+project(banal
+  VERSION 0.1.0
+  DESCRIPTION "A production-grade, simple 3D game engine"
+  LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE "Debug" CACHE STRING "Build type" FORCE)
+  set_property(CACHE CMAKE_BUILD_TYPE PROPERTY STRINGS Debug Release Dist)
+endif()
+
+# "Dist" is the runtime-only shipping config: no asserts, no editor, no RPC.
+if(CMAKE_BUILD_TYPE STREQUAL "Dist")
+  add_compile_definitions(BS_DIST=1)
+endif()
+
+# Single global build folder keeps the editor/runtime/tools side by side.
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib")
+set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib")
+
+# ---------------------------------------------------------------------------
+# Dependencies. Per spec 02: FetchContent pinned to commit SHAs; single-file
+# libs vendored under third_party/single_file; the Vulkan SDK is the only
+# system dependency. Nothing below is fetched at configure time so the core
+# library stays buildable with just a C++20 compiler.
+# ---------------------------------------------------------------------------
+list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
+include(ThirdParty)   # FetchContent helpers + vendored single-file headers
+
+# ---------------------------------------------------------------------------
+# Libraries and executables. The runtime never links editor code (editor is a
+# standalone executable; stripping is verified by a CI symbol check).
+# ---------------------------------------------------------------------------
+add_subdirectory(src/banal/core)
+# add_subdirectory(src/banal/ecs)      # M2
+# add_subdirectory(src/banal/physics)  # M3
+# add_subdirectory(src/banal/audio)    # M4
+# add_subdirectory(src/banal/scripting)# M5
+# add_subdirectory(src/banal/renderer) # M6
+# add_subdirectory(src/banal/editor)   # M8
+# add_subdirectory(src/banal/rpc)      # M9
+
+add_executable(banalRuntime runtime/main.cpp)         # M1
+add_executable(banalEditor editor-app/main.cpp)       # M8
+
+# ---------------------------------------------------------------------------
+# Tests. doctest; 5 layers; coverage gates live in CI (see 13-Testing.md).
+# ---------------------------------------------------------------------------
+enable_testing()
+add_subdirectory(tests)

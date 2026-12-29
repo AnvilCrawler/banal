@@ -1,0 +1,37 @@
+# banal — specification → implementation index
+
+Maps the design spec chapters to the repository. **Done** = implemented and
+covered by unit tests in `src/banal/core`. **Scaffold** = directory + CMake
+wired, implementation pending its milestone. **Pending** = not started.
+
+| Ch. | Topic | Status | Path |
+|----|-------|--------|------|
+| 01 | Goals, architecture, configs, main loop, headless | done (core loop) | `src/banal/core/src/App.cpp` |
+| 02 | Repository layout, CMake, deps, platforms | done | `CMakeLists.txt`, `cmake/` |
+| 03 | Core systems: types, logging, asserts, memory, app/event, time, reflection, serialization | **done + tested** | `src/banal/core/` |
+| 04 | Asset system (UUID, .meta, cache, pak) | scaffold | `src/banal/` (asset module pending) |
+| 05 | ECS + scene (EnTT, 25 components, prefabs) | scaffold | `src/banal/ecs/` |
+| 06 | Renderer (NVRHI/Vulkan, forward+, IBL, shadows, GTAO, HDR) | pending | `src/banal/renderer/` |
+| 07 | Physics (Jolt, sync, character controller) | scaffold | `src/banal/physics/` |
+| 08 | Audio (miniaudio) | scaffold | `src/banal/audio/` |
+| 09 | Scripting (Lua 5.4 + sol2) | scaffold | `src/banal/scripting/` |
+| 10 | Editor (ImGui, undo, play mode) | scaffold | `src/banal/editor/` |
+| 11 | Agent control (JSON-RPC, banalctl, MCP) | scaffold | `src/banal/rpc/` |
+| 12 | Export & packaging | pending | `docs/` + export step pending |
+| 13 | Testing strategy, CI, goldens, coverage gates | partial (harness + core tests) | `tests/` |
+| 14 | Code style | done | `.clang-format`, `.clang-tidy`, `.editorconfig` |
+| 15 | AGENTS.md + skills | done | `AGENTS.md` |
+| 16 | Phased plan M0–M17 | referenced | `docs/` |
+| 17 | Open questions | referenced | `docs/` |
+| 18 | Glossary | referenced | `docs/` |
+| 19 | Decisions & rationale | referenced | `docs/` |
+| 20 | Editor UI/UX | pending | `docs/` |
+
+## Notes
+
+- The reflection registry (03) is the linchpin: it is designed to drive the
+  inspector (10), Lua field access (09) and RPC schemas (11) without reimplementation.
+  Those layers consume the same `TypeReflection`/`FieldReflection` API the core
+  already exposes.
+- `BS_DIST` config (01) compiles out asserts and gates editor/RPC; the core
+  respects it.
