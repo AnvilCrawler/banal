@@ -51,8 +51,12 @@ public:
     std::map<std::string, Json>& asObject() { return m_object; }
     const std::map<std::string, Json>& asObject() const { return m_object; }
 
-    // Object helpers.
-    void set(std::string key, Json value) { m_object[std::move(key)] = std::move(value); }
+    // Object helpers. set() promotes a Null value to Object so the default
+    // constructor can be used as an empty builder.
+    void set(std::string key, Json value) {
+        if (m_type == Type::Null) m_type = Type::Object;
+        m_object[std::move(key)] = std::move(value);
+    }
     bool contains(const std::string& key) const { return m_object.find(key) != m_object.end(); }
     const Json& operator[](const std::string& key) const {
         auto it = m_object.find(key);

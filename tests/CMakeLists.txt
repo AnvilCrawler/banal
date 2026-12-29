@@ -14,6 +14,20 @@ endif()
 
 add_test(NAME core COMMAND banal_core_tests)
 
+# Asset system (spec 04, milestone M2).
+add_executable(banal_asset_tests
+    test_main.cpp
+    test_asset.cpp
+)
+target_include_directories(banal_asset_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(banal_asset_tests PRIVATE banalasset)
+
+if(CMAKE_BUILD_TYPE STREQUAL "Dist")
+  target_compile_definitions(banal_asset_tests PRIVATE BS_DIST=1)
+endif()
+
+add_test(NAME asset COMMAND banal_asset_tests)
+
 # The headless runtime smoke test doubles as a ctest case, so `ctest` also
 # covers the shipped binary's exit code (spec 12 export smoke test).
 add_test(NAME runtime_smoke COMMAND banalRuntime)
