@@ -51,8 +51,8 @@ add_subdirectory(src/banal/core)
 # add_subdirectory(src/banal/editor)   # M8
 # add_subdirectory(src/banal/rpc)      # M9
 
-add_executable(banalRuntime runtime/main.cpp)         # M1
-add_executable(banalEditor editor-app/main.cpp)       # M8
+add_executable(banalRuntime src/runtime/main.cpp)     # M1
+add_executable(banalEditor src/editor-app/main.cpp)   # M8
 
 # ---------------------------------------------------------------------------
 # Tests. doctest; 5 layers; coverage gates live in CI (see 13-Testing.md).
