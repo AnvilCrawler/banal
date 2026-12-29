@@ -3,6 +3,7 @@
 // Spec 03 (memory and ownership) + 14 (Ref/Scope, Allman braces).
 #include <banal/core/Base.hpp>
 #include <utility>
+#include <new>
 
 namespace banal {
 
@@ -101,7 +102,9 @@ public:
 
     template<typename... Args>
     static Scope Create(Args&&... args) {
-        return new T(std::forward<Args>(args)...);
+        // Direct-init: the T* constructor is explicit, so `return new T(...)`
+        // would be ill-formed copy-init.
+        return Scope(new T(std::forward<Args>(args)...));
     }
 
 private:

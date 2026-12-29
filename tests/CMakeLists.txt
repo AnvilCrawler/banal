@@ -13,3 +13,7 @@ if(CMAKE_BUILD_TYPE STREQUAL "Dist")
 endif()
 
 add_test(NAME core COMMAND banal_core_tests)
+
+# The headless runtime smoke test doubles as a ctest case, so `ctest` also
+# covers the shipped binary's exit code (spec 12 export smoke test).
+add_test(NAME runtime_smoke COMMAND banalRuntime)

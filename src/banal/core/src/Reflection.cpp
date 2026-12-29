@@ -1,4 +1,5 @@
 #include <banal/core/Reflection.hpp>
+#include <banal/core/Transform.hpp>
 #include <banal/core/Logging.hpp>
 
 namespace banal {
@@ -38,11 +39,8 @@ BS_REFLECT(Vec4, x, y, z, w)
 BS_REFLECT(IntVec2, x, y)
 BS_REFLECT(Color, r, g, b, a)
 
-struct Transform {
-    Vec3 position{0.0f, 0.0f, 0.0f};
-    Vec4 rotation{0.0f, 0.0f, 0.0f, 1.0f}; // quaternion (w-first)
-    Vec3 scale{1.0f, 1.0f, 1.0f};
-};
+// Transform is declared in Transform.hpp (shared with the ECS layer) and
+// registered here, in the single registration TU.
 BS_REFLECT(Transform, position, rotation, scale)
 
 } // namespace banal

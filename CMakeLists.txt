@@ -54,6 +54,11 @@ add_subdirectory(src/banal/core)
 add_executable(banalRuntime src/runtime/main.cpp)     # M1
 add_executable(banalEditor src/editor-app/main.cpp)   # M8
 
+# Both executables consume the core (logging, app loop, clock), so they must
+# link it — that also propagates the core's PUBLIC include dir to them.
+target_link_libraries(banalRuntime PRIVATE banalcore)
+target_link_libraries(banalEditor  PRIVATE banalcore)
+
 # ---------------------------------------------------------------------------
 # Tests. doctest; 5 layers; coverage gates live in CI (see 13-Testing.md).
 # ---------------------------------------------------------------------------

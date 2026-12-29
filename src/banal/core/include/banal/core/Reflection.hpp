@@ -21,11 +21,16 @@
 #include <type_traits>
 #include <cstddef>
 #include <typeinfo>
+#include <new>
+
+// Forward declaration so the global-scope g_reflected template below (which
+// lives outside any namespace) can name the type by pointer.
+namespace banal { struct TypeReflection; }
 
 // Compile-time handle: g_reflected<T> is non-null iff T was registered with
-// BS_REFLECT. Declared at global scope before the templates below so two-phase
-// lookup finds it; visible inside the namespace via enclosing-scope lookup and
-// at global scope where the BS_REFLECT macro lives.
+// BS_REFLECT. It must live at GLOBAL scope so that `::g_reflected<T>` inside
+// the BS_REFLECT macro (expanded inside namespace banal) always parses as a
+// template-id, and so two-phase lookup in the templates below finds it.
 template<typename T>
 inline const ::banal::TypeReflection* g_reflected = nullptr;
 
@@ -161,15 +166,53 @@ private:
 
 } // namespace banal
 
+// --- variadic field-list expansion (up to 16 fields per reflected type) ---
+// Plain `FOO(Type, __VA_ARGS__)...` is not a thing in standard C++: GCC rejects
+// it because the repack trick is a compiler extension. Do it portably by
+// counting the arguments and dispatching to a fixed-arity helper.
+#define BS_EXPAND(...) __VA_ARGS__
+#define BS_CAT_(a, b) a##b
+#define BS_CAT(a, b) BS_CAT_(a, b)
+
+// BS_NTH yields the 17th argument, which the descending counter list places at
+// the index equal to the number of variadic arguments.
+#define BS_NTH(_1, _2, _3, _4, _5, _6, _7, _8, _9, _10, _11, _12, _13, _14, _15, _16, N, ...) N
+#define BS_NARG(...) \
+    BS_NTH(__VA_ARGS__, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1)
+
+#define BS_F_1(T, m) BS_MAKE_FIELD(T, m)
+#define BS_F_2(T, m, ...) BS_MAKE_FIELD(T, m), BS_EXPAND(BS_F_1(T, __VA_ARGS__))
+#define BS_F_3(T, m, ...) BS_MAKE_FIELD(T, m), BS_EXPAND(BS_F_2(T, __VA_ARGS__))
+#define BS_F_4(T, m, ...) BS_MAKE_FIELD(T, m), BS_EXPAND(BS_F_3(T, __VA_ARGS__))
+#define BS_F_5(T, m, ...) BS_MAKE_FIELD(T, m), BS_EXPAND(BS_F_4(T, __VA_ARGS__))
+#define BS_F_6(T, m, ...) BS_MAKE_FIELD(T, m), BS_EXPAND(BS_F_5(T, __VA_ARGS__))
+#define BS_F_7(T, m, ...) BS_MAKE_FIELD(T, m), BS_EXPAND(BS_F_6(T, __VA_ARGS__))
+#define BS_F_8(T, m, ...) BS_MAKE_FIELD(T, m), BS_EXPAND(BS_F_7(T, __VA_ARGS__))
+#define BS_F_9(T, m, ...) BS_MAKE_FIELD(T, m), BS_EXPAND(BS_F_8(T, __VA_ARGS__))
+#define BS_F_10(T, m, ...) BS_MAKE_FIELD(T, m), BS_EXPAND(BS_F_9(T, __VA_ARGS__))
+#define BS_F_11(T, m, ...) BS_MAKE_FIELD(T, m), BS_EXPAND(BS_F_10(T, __VA_ARGS__))
+#define BS_F_12(T, m, ...) BS_MAKE_FIELD(T, m), BS_EXPAND(BS_F_11(T, __VA_ARGS__))
+#define BS_F_13(T, m, ...) BS_MAKE_FIELD(T, m), BS_EXPAND(BS_F_12(T, __VA_ARGS__))
+#define BS_F_14(T, m, ...) BS_MAKE_FIELD(T, m), BS_EXPAND(BS_F_13(T, __VA_ARGS__))
+#define BS_F_15(T, m, ...) BS_MAKE_FIELD(T, m), BS_EXPAND(BS_F_14(T, __VA_ARGS__))
+#define BS_F_16(T, m, ...) BS_MAKE_FIELD(T, m), BS_EXPAND(BS_F_15(T, __VA_ARGS__))
+
+#define BS_PICK_(n) BS_CAT(BS_F_, n)
+#define BS_PICK(n) BS_PICK_(n)
+#define BS_FIELD_LIST(T, ...) BS_EXPAND(BS_PICK(BS_NARG(__VA_ARGS__))(T, __VA_ARGS__))
+
 // Reflect a type. Place exactly one BS_REFLECT per type in Reflection.cpp.
 //   BS_REFLECT(Transform, position, rotation, scale);
 #define BS_MAKE_FIELD(T, Member) ::banal::FieldReflection::Make(#Member, &T::Member)
 
-#define BS_REFLECT(Type, ...)                                                        \
-    static ::banal::TypeReflection bs_reflect_##Type = ::banal::TypeReflection::Create<Type>( \
-        #Type, { BS_MAKE_FIELD(Type, __VA_ARGS__)... });                             \
-    static int bs_reflect_init_##Type = []() {                                       \
-        ::g_reflected<Type> = &bs_reflect_##Type;                                    \
-        ::banal::ReflectionRegistry::Get().Register(bs_reflect_##Type);              \
-        return 0;                                                                    \
+// bs_reflect_##Type is a VALUE, so Register() takes it by reference (no *).
+// g_reflected lives at global scope, hence the :: qualification — inside
+// `namespace banal` an unqualified `g_reflected<Type>` does not parse.
+#define BS_REFLECT(Type, ...)                                                            \
+    static ::banal::TypeReflection bs_reflect_##Type =                                   \
+        ::banal::TypeReflection::Create<Type>(#Type, { BS_FIELD_LIST(Type, __VA_ARGS__) }); \
+    [[maybe_unused]] static int bs_reflect_init_##Type = []() {                          \
+        ::g_reflected<Type> = &bs_reflect_##Type;                                        \
+        ::banal::ReflectionRegistry::Get().Register(bs_reflect_##Type);                  \
+        return 0;                                                                        \
     }();

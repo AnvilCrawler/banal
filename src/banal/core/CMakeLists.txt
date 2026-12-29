@@ -5,6 +5,7 @@ add_library(banalcore
     src/Logging.cpp
     src/Reflection.cpp
     src/Serialization.cpp
+    src/Time.cpp
     src/App.cpp
 )
 
