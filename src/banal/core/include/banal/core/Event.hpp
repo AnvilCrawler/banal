@@ -24,6 +24,7 @@ struct Event {
     EventType type;
     std::string name;
     std::any data;
+    Event() : type(EventType::Custom), name("custom") {}
     Event(EventType t, std::string n = "", std::any d = {})
         : type(t), name(std::move(n)), data(std::move(d)) {}
 };

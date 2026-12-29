@@ -4,6 +4,7 @@
 // Vendored as a single-file library (spec 02) so the core builds with only a
 // C++20 compiler. Production may swap in nlohmann/json via FetchContent; the
 // Reflection/Serialization layer only needs the Value interface below.
+#include <banal/core/Base.hpp>
 #include <string>
 #include <vector>
 #include <map>

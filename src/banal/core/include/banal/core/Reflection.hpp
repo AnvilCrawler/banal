@@ -28,7 +28,6 @@ namespace banal {
 // Forward-declared here so the per-field JSON lambdas below can call them
 // without a circular include.
 struct TypeReflection;
-class Json;
 Json Serialize(const void* obj, const TypeReflection& type);
 void DeserializeInto(void* obj, const TypeReflection& type, const Json& json);
 
