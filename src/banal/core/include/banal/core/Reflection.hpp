@@ -22,6 +22,13 @@
 #include <cstddef>
 #include <typeinfo>
 
+// Compile-time handle: g_reflected<T> is non-null iff T was registered with
+// BS_REFLECT. Declared at global scope before the templates below so two-phase
+// lookup finds it; visible inside the namespace via enclosing-scope lookup and
+// at global scope where the BS_REFLECT macro lives.
+template<typename T>
+inline const ::banal::TypeReflection* g_reflected = nullptr;
+
 namespace banal {
 
 // --- Serialization free functions (defined in Serialization.cpp) ---
@@ -153,11 +160,6 @@ private:
 };
 
 } // namespace banal
-
-// Compile-time handle: g_reflected<T> is non-null iff T was registered with
-// BS_REFLECT. Lets the JSON layer dispatch nested types at compile-time type F.
-template<typename T>
-inline const ::banal::TypeReflection* g_reflected = nullptr;
 
 // Reflect a type. Place exactly one BS_REFLECT per type in Reflection.cpp.
 //   BS_REFLECT(Transform, position, rotation, scale);
