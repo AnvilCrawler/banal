@@ -44,6 +44,21 @@ endif()
 
 add_test(NAME ecs COMMAND banal_ecs_tests)
 
+# Audio (spec 08, milestone M6): null-backend engine, VFS hook, groups,
+# one-shot pool and ECS component sync — all headless and deterministic.
+add_executable(banal_audio_tests
+    test_main.cpp
+    test_audio.cpp
+)
+target_include_directories(banal_audio_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(banal_audio_tests PRIVATE banaudio)
+
+if(CMAKE_BUILD_TYPE STREQUAL "Dist")
+  target_compile_definitions(banal_audio_tests PRIVATE BS_DIST=1)
+endif()
+
+add_test(NAME audio COMMAND banal_audio_tests)
+
 # The headless runtime smoke test doubles as a ctest case, so `ctest` also
 # covers the shipped binary's exit code (spec 12 export smoke test).
 add_test(NAME runtime_smoke COMMAND banalRuntime)
