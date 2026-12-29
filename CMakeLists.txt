@@ -44,7 +44,7 @@ include(ThirdParty)   # FetchContent helpers + vendored single-file headers
 # ---------------------------------------------------------------------------
 add_subdirectory(src/banal/core)
 add_subdirectory(src/banal/asset)
-# add_subdirectory(src/banal/ecs)      # M2
+add_subdirectory(src/banal/ecs)      # spec 05 — ECS + scene (EnTT behind Scene)
 # add_subdirectory(src/banal/physics)  # M3
 # add_subdirectory(src/banal/audio)    # M4
 # add_subdirectory(src/banal/scripting)# M5
@@ -56,8 +56,9 @@ add_executable(banalRuntime src/runtime/main.cpp)     # M1
 add_executable(banalEditor src/editor-app/main.cpp)   # M8
 
 # Both executables consume the core (logging, app loop, clock), so they must
-# link it — that also propagates the core's PUBLIC include dir to them.
-target_link_libraries(banalRuntime PRIVATE banalcore)
+# link it — that also propagates the core's PUBLIC include dir to them. The
+# runtime additionally owns the scene, so it links the ECS (spec 05).
+target_link_libraries(banalRuntime PRIVATE banalcore banalecs)
 target_link_libraries(banalEditor  PRIVATE banalcore)
 
 # ---------------------------------------------------------------------------

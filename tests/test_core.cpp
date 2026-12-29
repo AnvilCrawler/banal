@@ -152,3 +152,39 @@ BS_TEST_CASE(ApplicationDispatchesToLayer) {
     BS_CHECK(layer.closed == true);
     BS_CHECK(layer.updates == 1);
 }
+
+BS_TEST_CASE(RefAndScopeNullComparison) {
+    Ref<int> empty;
+    BS_CHECK(empty == nullptr);
+    BS_CHECK(!(empty != nullptr));
+    empty = nullptr; // assignment through nullptr clears ownership
+    BS_CHECK(!empty);
+
+    Ref<int> owned = Ref<int>::Create(7);
+    BS_CHECK(owned != nullptr);
+    BS_CHECK(*owned == 7);
+    owned = nullptr;
+    BS_CHECK(owned == nullptr);
+
+    Scope<int> scoped = Scope<int>::Create(3);
+    BS_CHECK(scoped != nullptr);
+    BS_CHECK(*scoped == 3);
+    Scope<int> none;
+    BS_CHECK(none == nullptr);
+}
+
+BS_TEST_CASE(JsonNumberKindsCoerce) {
+    // A float field written as 2 (or dumped as "2.0" then re-read) must not
+    // silently become zero, and a whole-number float keeps its type on disk.
+    BS_CHECK_EQ(Json(static_cast<i64>(2)).asFloat(), 2.0);
+    BS_CHECK_EQ(Json(2.5).asInt(), static_cast<i64>(2));
+    const Json parsed = Json::parse(R"({"n": 3, "f": 3.5})");
+    BS_CHECK_EQ(parsed["n"].asFloat(), 3.0);
+    BS_CHECK_EQ(parsed["f"].asInt(), static_cast<i64>(3));
+    BS_CHECK_EQ(Json(1.0).dump(), std::string("1.0"));
+    BS_CHECK_EQ(Json::parse(Json(1.0).dump()).asFloat(), 1.0);
+    BS_CHECK_EQ(Json(0.5).dump(), std::string("0.5"));
+    BS_CHECK_EQ(Json(1e20).dump(), std::string("1e+20"));
+    // The kinds themselves stay distinct; only the accessors coerce.
+    BS_CHECK(Json(1.0).isNumber() && !Json(1.0).isBool());
+}

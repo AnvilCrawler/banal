@@ -42,8 +42,12 @@ public:
     bool isObject() const { return m_type == Type::Object; }
 
     bool asBool() const { return m_bool; }
-    i64 asInt() const { return m_int; }
-    f64 asFloat() const { return m_float; }
+    // JSON has one number type and C++ does not, so reading across the two kinds
+    // is intentional: a hand-written scene file says "radius": 2 for a float, and
+    // 1.0 dumped by an earlier build re-parses as an integer. Without the
+    // coercion a whole-number float silently deserializes as zero.
+    i64 asInt() const { return m_type == Type::Float ? static_cast<i64>(m_float) : m_int; }
+    f64 asFloat() const { return m_type == Type::Int ? static_cast<f64>(m_int) : m_float; }
     const std::string& asString() const { return m_string; }
     std::string& asString() { return m_string; }
     std::vector<Json>& asArray() { return m_array; }

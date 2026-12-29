@@ -40,6 +40,15 @@ public:
         }
         return *this;
     }
+    // nullptr interop, so factories can read `if (Ref<Foo> foo = Foo::Load(...))` and
+    // fail fast with `return nullptr;` instead of spelling out Ref<Foo>().
+    Ref(std::nullptr_t) {}
+    Ref& operator=(std::nullptr_t) {
+        release();
+        m_cb = nullptr;
+        return *this;
+    }
+    bool operator==(std::nullptr_t) const { return get() == nullptr; }
     ~Ref() { release(); }
 
     T* get() const { return m_cb ? m_cb->ptr : nullptr; }
@@ -93,6 +102,7 @@ public:
     }
     Scope(const Scope&) = delete;
     Scope& operator=(const Scope&) = delete;
+    bool operator==(std::nullptr_t) const { return m_ptr == nullptr; }
     ~Scope() { delete m_ptr; }
 
     T* get() const { return m_ptr; }

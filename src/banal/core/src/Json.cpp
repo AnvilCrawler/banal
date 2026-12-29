@@ -161,7 +161,14 @@ void dumpValue(const Json& v, std::ostringstream& os) {
             double d = v.asFloat();
             if (std::isnan(d)) os << "0.0";
             else if (std::isinf(d)) os << (d < 0 ? "-inf" : "inf");
-            else { std::ostringstream t; t.precision(9); t << d; os << t.str(); }
+            else {
+                std::ostringstream t; t.precision(9); t << d;
+                // Keep a float a float: "1" would come back from parse() as an
+                // integer, so a whole-number float would not round-trip its type.
+                std::string num = t.str();
+                if (num.find_first_of(".eEn") == std::string::npos) num += ".0";
+                os << num;
+            }
             break;
         }
         case Json::Type::String: {

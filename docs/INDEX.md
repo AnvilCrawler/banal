@@ -9,8 +9,8 @@ wired, implementation pending its milestone. **Pending** = not started.
 | 01 | Goals, architecture, configs, main loop, headless | done (core loop) | `src/banal/core/src/App.cpp` |
 | 02 | Repository layout, CMake, deps, platforms | done | `CMakeLists.txt`, `cmake/` |
 | 03 | Core systems: types, logging, asserts, memory, app/event, time, reflection, serialization | **done + tested** | `src/banal/core/` |
-| 04 | Asset system (UUID, .meta, cache, pak) | scaffold | `src/banal/` (asset module pending) |
-| 05 | ECS + scene (EnTT, 25 components, prefabs) | scaffold | `src/banal/ecs/` |
+| 04 | Asset system (UUID, .meta, cache, pak) | **done + tested** | `src/banal/asset/` |
+| 05 | ECS + scene (EnTT, 25 components, prefabs) | **done + tested** | `src/banal/ecs/` |
 | 06 | Renderer (NVRHI/Vulkan, forward+, IBL, shadows, GTAO, HDR) | pending | `src/banal/renderer/` |
 | 07 | Physics (Jolt, sync, character controller) | scaffold | `src/banal/physics/` |
 | 08 | Audio (miniaudio) | scaffold | `src/banal/audio/` |
@@ -35,3 +35,13 @@ wired, implementation pending its milestone. **Pending** = not started.
   already exposes.
 - `BS_DIST` config (01) compiles out asserts and gates editor/RPC; the core
   respects it.
+- EnTT (05) is vendored as a single header in `third_party/single_file/entt/` and
+  fetched only when that file is missing (`cmake/ThirdParty.cmake`), so
+  configuring needs no network. It stays behind `Scene`/`Entity`: `Scene.hpp` is
+  the only file in the repository that includes `<entt/entt.hpp>`, which keeps
+  the backend swappable.
+- Scene (`.banalscene`) and prefab (`.banalprefab`) files are versioned JSON
+  (`"format"` + `"version"`), written through the same reflection registry the
+  inspector and RPC will use, so a component field is serialized exactly once.
+  Prefab propagation is deferred: edits to a prefab file mark its instances
+  dirty and are applied on demand (`Scene::ApplyPendingPrefabChanges`).

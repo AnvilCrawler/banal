@@ -28,6 +28,22 @@ endif()
 
 add_test(NAME asset COMMAND banal_asset_tests)
 
+# ECS + scene (spec 05): entities, hierarchy, components by name, deterministic
+# update order, scene file round-trip and prefabs.
+add_executable(banal_ecs_tests
+    test_main.cpp
+    test_ecs.cpp
+)
+
+target_include_directories(banal_ecs_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(banal_ecs_tests PRIVATE banalecs)
+
+if(CMAKE_BUILD_TYPE STREQUAL "Dist")
+  target_compile_definitions(banal_ecs_tests PRIVATE BS_DIST=1)
+endif()
+
+add_test(NAME ecs COMMAND banal_ecs_tests)
+
 # The headless runtime smoke test doubles as a ctest case, so `ctest` also
 # covers the shipped binary's exit code (spec 12 export smoke test).
 add_test(NAME runtime_smoke COMMAND banalRuntime)
