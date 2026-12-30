@@ -47,7 +47,12 @@ add_subdirectory(src/banal/asset)
 add_subdirectory(src/banal/ecs)      # spec 05 — ECS + scene (EnTT behind Scene)
 add_subdirectory(src/banal/physics)  # M3
 add_subdirectory(src/banal/audio)    # spec 08 — miniaudio engine + ECS sync
-# add_subdirectory(src/banal/scripting)# M5
+# Scripting (spec 09) vendors Lua 5.4, which ships as C sources, so the C
+# language is enabled right here — enable_language only publishes its compiler
+# settings to the scope it is called from, and this is the scope that builds the
+# module. Everything above still needs nothing but a C++20 compiler (spec 03).
+enable_language(C)
+add_subdirectory(src/banal/scripting) # spec 09 — Lua 5.4 + sol2 scripting
 # add_subdirectory(src/banal/renderer) # M6
 # add_subdirectory(src/banal/editor)   # M8
 # add_subdirectory(src/banal/rpc)      # M9
