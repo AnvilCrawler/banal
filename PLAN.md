@@ -155,5 +155,4 @@ questions), M16 (Glossary), M17 (Decisions & rationale) are still ⬜ pending.
 
 ## Push status
 
-Local `main` is at `d01871e` (M2+M3+M4 scaffold+M5+M6+M7+M9 scaffold+docs). **Not yet pushed to origin** —
-remote write is blocked in unattended mode; user must approve `git push origin main`.
+Local `main` is pushed to `origin/main` (M2+M3+M4 scaffold+M5+M6+M7+M9 scaffold+docs). The pushed M9 scaffold commit is `328446e`; this status update follows on top and is pushed with the same operation.
