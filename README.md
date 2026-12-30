@@ -1,4 +1,4 @@
-# banal
+# banal Game Engine
 
 A production-grade, simple 3D game engine in C++20/CMake. See the design
 specification (`docs/`) for goals, architecture, and the full milestone plan.
