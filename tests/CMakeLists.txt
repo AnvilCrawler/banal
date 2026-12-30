@@ -59,6 +59,23 @@ endif()
 
 add_test(NAME audio COMMAND banal_audio_tests)
 
+# Scripting (spec 09): the Lua machine, sandbox, watchdog, coroutines, hot reload
+# with preserved state, ECS sync and the coverage gate. Headless — no display, no
+# device, no asset pipeline.
+add_executable(banal_scripting_tests
+    test_main.cpp
+    test_scripting.cpp
+)
+
+target_include_directories(banal_scripting_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(banal_scripting_tests PRIVATE banascript)
+
+if(CMAKE_BUILD_TYPE STREQUAL "Dist")
+  target_compile_definitions(banal_scripting_tests PRIVATE BS_DIST=1)
+endif()
+
+add_test(NAME scripting COMMAND banal_scripting_tests)
+
 # The headless runtime smoke test doubles as a ctest case, so `ctest` also
 # covers the shipped binary's exit code (spec 12 export smoke test).
 add_test(NAME runtime_smoke COMMAND banalRuntime)
