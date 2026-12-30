@@ -47,3 +47,15 @@ add_test(NAME ecs COMMAND banal_ecs_tests)
 # The headless runtime smoke test doubles as a ctest case, so `ctest` also
 # covers the shipped binary's exit code (spec 12 export smoke test).
 add_test(NAME runtime_smoke COMMAND banalRuntime)
+
+# Physics tests
+add_executable(banal_physics_tests
+    test_main.cpp
+    test_physics.cpp
+)
+
+target_include_directories(banal_physics_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../" "${CMAKE_SOURCE_DIR}/src")
+target_link_directories(banal_physics_tests PRIVATE "${CMAKE_BINARY_DIR}/lib")
+target_link_libraries(banal_physics_tests PRIVATE banalcore banalecs banalphysics)
+
+add_test(NAME physics COMMAND banal_physics_tests)

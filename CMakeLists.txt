@@ -45,7 +45,7 @@ include(ThirdParty)   # FetchContent helpers + vendored single-file headers
 add_subdirectory(src/banal/core)
 add_subdirectory(src/banal/asset)
 add_subdirectory(src/banal/ecs)      # spec 05 — ECS + scene (EnTT behind Scene)
-# add_subdirectory(src/banal/physics)  # M3
+add_subdirectory(src/banal/physics)  # M3
 # add_subdirectory(src/banal/audio)    # M4
 # add_subdirectory(src/banal/scripting)# M5
 # add_subdirectory(src/banal/renderer) # M6
