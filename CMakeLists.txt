@@ -53,7 +53,10 @@ add_subdirectory(src/banal/audio)    # spec 08 — miniaudio engine + ECS sync
 # module. Everything above still needs nothing but a C++20 compiler (spec 03).
 enable_language(C)
 add_subdirectory(src/banal/scripting) # spec 09 — Lua 5.4 + sol2 scripting
-# add_subdirectory(src/banal/renderer) # M6
+# Renderer (spec 06, M4): NVRHI-style abstraction + headless null backend. The real
+# Vulkan backend is the one system dependency; the null backend runs the pipeline
+# on CPU so the renderer builds and tests headless.
+add_subdirectory(src/banal/renderer)
 # add_subdirectory(src/banal/editor)   # M8
 # add_subdirectory(src/banal/rpc)      # M9
 

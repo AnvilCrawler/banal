@@ -91,3 +91,15 @@ target_link_directories(banal_physics_tests PRIVATE "${CMAKE_BINARY_DIR}/lib")
 target_link_libraries(banal_physics_tests PRIVATE banalcore banalecs banalphysics)
 
 add_test(NAME physics COMMAND banal_physics_tests)
+
+# Renderer (spec 06, M4): NVRHI-style abstraction + headless null backend.
+# The real backend is Vulkan; the null backend runs the whole pipeline on CPU so
+# the renderer builds and tests headless.
+add_executable(banal_renderer_tests
+    test_main.cpp
+    test_renderer.cpp
+)
+target_include_directories(banal_renderer_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(banal_renderer_tests PRIVATE banalrenderer)
+
+add_test(NAME renderer COMMAND banal_renderer_tests)

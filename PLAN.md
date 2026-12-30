@@ -2,7 +2,7 @@
 
 **Spec:** DESIGN.md (Banal Design Specification v0.2, index)
 **Branch:** `main` · **License:** MIT · **Repo:** AnvilCrawler/banal
-**Last updated:** 2026-12-29
+**Last updated:** 2026-12-30
 
 This plan maps the phased implementation plan (M0–M17) from the spec to the
 repository. Each milestone has a deliverable, acceptance criteria, and the tests
@@ -45,9 +45,10 @@ that must pass. Status is updated as work completes.
 
 ### M4 — Renderer
 - **Spec:** Ch 06 (NVRHI/Vulkan, forward+, IBL, shadows, GTAO, HDR)
-- **Status:** ⬜ pending
-- **Deliverable:** `src/banal/renderer/` with device, shaders, mesh, material, pass list
-- **Acceptance:** headless lavapipe render test, golden frame comparison
+- **Status:** 📦 scaffold (NVRHI abstraction + headless null backend; real Vulkan backend deferred — see note)
+- **Deliverable:** `src/banal/renderer/` with NVRHI-style device, command buffer, resources/views, fixed pass list, null backend
+- **Acceptance:** headless lavapipe render test, golden frame comparison — *deferred to a GPU/Vulkan environment*
+- **Note:** The renderer's acceptance criteria require the Vulkan SDK + lavapipe (the only system dependency). This container is unprivileged (no root, no GPU), so the scaffold ships a **null backend** that runs the whole pipeline on CPU (clears fill a CPU buffer, draws are counted) so the renderer builds and tests headless. The real Vulkan backend implements the same `IDevice`/`ICommandBuffer`/`IResource`/`IResourceView` interfaces and is selected behind `BS_RENDERER_VULKAN`.
 
 ### M5 — Physics
 - **Spec:** Ch 07 (Jolt, components, ECS sync, character controller, queries)
@@ -128,8 +129,15 @@ that must pass. Status is updated as work completes.
 
 ## Next up
 
-**M4 — Renderer** (spec Ch 06). Needs the Vulkan SDK (the only system
-dependency) and lavapipe for the headless golden-frame test.
+**M4 — Renderer** scaffold is done (NVRHI abstraction + headless null backend,
+builds + 6/6 tests headless). The remaining M4 work is the **real Vulkan backend**
+(clustered forward+, IBL, shadows, GTAO, HDR, editor rendering, text/UI), which
+needs the Vulkan SDK + lavapipe on a GPU/CI host — the only system dependency.
+Once that backend lands behind `BS_RENDERER_VULKAN`, the lavapipe golden-frame
+test becomes runnable.
+
+After M4 is complete: M8 (Editor), M9 (Agent control), M10 (Export), M15 (Open
+questions), M16 (Glossary), M17 (Decisions & rationale) are still ⬜ pending.
 
 ## Progress log
 
@@ -142,6 +150,7 @@ dependency) and lavapipe for the headless golden-frame test.
 | 2026-12-29 | M6 | ✅ done — banaudio (null-backend engine, VFS hook, groups, one-shot pool, ECS sync). 5/5 tests. Commit d4fb778. |
 | 2026-12-29 | M7 | ✅ done — banascript (Lua 5.4 + sol2, sandbox, watchdog, coroutines, hot-reload, ECS sync). 5/5 tests. Commit 1499b6a. |
 | 2026-12-29 | M5+M6+M7 | ✅ merged into main (0a09752, 0c1c30f, b34a073). Full ctest on merged main: 7/7 passing (core, asset, ecs, audio, scripting, runtime_smoke, physics). |
+|| 2026-12-30 | M4 | 📦 scaffold — banalrenderer (NVRHI-style IDevice/ICommandBuffer/IResource/IResourceView + fixed 3-pass list: DepthNormalPrepass, ForwardPlus, PostHDR; null backend runs the pipeline on CPU). Builds clean, 6/6 renderer cases (82 checks) + full ctest 8/8. Real Vulkan backend deferred to a GPU/lavapipe host (the only system dependency; container is unprivileged, no root/GPU). Commit pending. |
 
 ## Push status
 

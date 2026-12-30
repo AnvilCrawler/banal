@@ -1,0 +1,25 @@
+#pragma once
+// banal/rhi/RendererDevice.hpp — device factory interface (NVRHI IDevice).
+// Spec 06. The device creates resources, views and command buffers. CreateNullDevice()
+// returns the headless backend; a Vulkan backend would implement the same interface.
+#include <banal/renderer/RendererResource.hpp>
+#include <banal/renderer/RendererCommandBuffer.hpp>
+#include <memory>
+
+namespace banal::rhi {
+
+class IDevice {
+public:
+    virtual ~IDevice() = default;
+    virtual const char* GetName() const = 0;
+
+    virtual std::shared_ptr<IResource> CreateResource(const ResourceDesc& desc) = 0;
+    virtual std::shared_ptr<IResourceView> CreateView(const ResourceViewDesc& desc) = 0;
+    virtual std::shared_ptr<ICommandBuffer> CreateCommandBuffer() = 0;
+};
+
+// Headless backend: no Vulkan, no GPU. Resources are CPU buffers; clears fill the
+// buffer so the framebuffer can be read back and golden-compared.
+std::shared_ptr<IDevice> CreateNullDevice();
+
+} // namespace banal::rhi
