@@ -76,9 +76,9 @@ that must pass. Status is updated as work completes.
 
 ### M9 — Agent control
 - **Spec:** Ch 11 (JSON-RPC 2.0, localhost HTTP, banalctl, MCP, 110 commands)
-- **Status:** 📦 scaffold
+- **Status:** 📦 scaffold complete (server + CLI + MCP + 34 default commands)
 - **Deliverable:** `src/banal/rpc/` with JSON-RPC server, CLI, MCP stdio
-- **Acceptance:** all 110 commands respond, token auth, headless capable
+- **Acceptance:** all 110 commands respond, token auth, headless capable — scaffold implements JSON-RPC/HTTP, token auth, MCP stdio, `banalctl`, and 34 tested commands; the remaining asset/prefab/script/physics/audio/input/screenshot/export command families are deferred to M9 completion.
 
 ### M10 — Export & packaging
 - **Spec:** Ch 12 (validate → collect → cook → pak → platform layout → smoke test)
@@ -129,14 +129,14 @@ that must pass. Status is updated as work completes.
 
 ## Next up
 
-**M4 — Renderer** scaffold is done (NVRHI abstraction + headless null backend,
-builds + 6/6 tests headless). The remaining M4 work is the **real Vulkan backend**
-(clustered forward+, IBL, shadows, GTAO, HDR, editor rendering, text/UI), which
-needs the Vulkan SDK + lavapipe on a GPU/CI host — the only system dependency.
-Once that backend lands behind `BS_RENDERER_VULKAN`, the lavapipe golden-frame
-test becomes runnable.
+**M9 scaffold is complete**: JSON-RPC/HTTP server, token auth, shared command
+registry, `banalctl`, MCP stdio, MCP tool schema generation, and 34 tested
+default commands. Full build and ctest are green (9/9, including `rpc`). The
+next M9 step is completing the remaining command families required by the
+110-command spec: asset, prefab, script, physics, audio, input, screenshots,
+and export.
 
-After M4 is complete: M8 (Editor), M9 (Agent control), M10 (Export), M15 (Open
+After M4/M9 are complete: M8 (Editor), M10 (Export), M15 (Open
 questions), M16 (Glossary), M17 (Decisions & rationale) are still ⬜ pending.
 
 ## Progress log
@@ -150,9 +150,10 @@ questions), M16 (Glossary), M17 (Decisions & rationale) are still ⬜ pending.
 | 2026-12-29 | M6 | ✅ done — banaudio (null-backend engine, VFS hook, groups, one-shot pool, ECS sync). 5/5 tests. Commit d4fb778. |
 | 2026-12-29 | M7 | ✅ done — banascript (Lua 5.4 + sol2, sandbox, watchdog, coroutines, hot-reload, ECS sync). 5/5 tests. Commit 1499b6a. |
 | 2026-12-29 | M5+M6+M7 | ✅ merged into main (0a09752, 0c1c30f, b34a073). Full ctest on merged main: 7/7 passing (core, asset, ecs, audio, scripting, runtime_smoke, physics). |
-|| 2026-12-30 | M4 | 📦 scaffold — banalrenderer (NVRHI-style IDevice/ICommandBuffer/IResource/IResourceView + fixed 3-pass list: DepthNormalPrepass, ForwardPlus, PostHDR; null backend runs the pipeline on CPU). Builds clean, 6/6 renderer cases (82 checks) + full ctest 8/8. Real Vulkan backend deferred to a GPU/lavapipe host (the only system dependency; container is unprivileged, no root/GPU). Commit pending. |
+| 2026-12-30 | M4 | 📦 scaffold — banalrenderer (NVRHI-style IDevice/ICommandBuffer/IResource/IResourceView + fixed 3-pass list: DepthNormalPrepass, ForwardPlus, PostHDR; null backend runs the pipeline on CPU). Builds clean, 6/6 renderer cases (82 checks) + full ctest 8/8. Real Vulkan backend deferred to a GPU/lavapipe host (the only system dependency; container is unprivileged, no root/GPU). Commit pending. |
+| 2026-12-30 | M9 | 📦 scaffold complete — banalrpc (JSON-RPC/HTTP server, token auth, RPC/HTTP/MCP/CLI front-ends, shared command registry, 34 default commands). RPC IDs are exposed 1-based so JSON callers can use 0 as "missing" while raw EnTT IDs remain internal. 23/23 RPC cases (86 checks), MCP `tools/list` smoke-tested, full ctest 9/9. Remaining M9 command families deferred. |
 
 ## Push status
 
-Local `main` is at `b34a073` (M2+M3+M5+M6+M7+docs). **Not yet pushed to origin** —
+Local `main` is at `d01871e` (M2+M3+M4 scaffold+M5+M6+M7+M9 scaffold+docs). **Not yet pushed to origin** —
 remote write is blocked in unattended mode; user must approve `git push origin main`.

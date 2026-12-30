@@ -10,12 +10,32 @@ namespace banal {
 
 enum class LogLevel { Trace = 0, Debug, Info, Warn, Error, Count };
 
+// Human-readable name for a log level (used by the RPC logs.get command).
+inline const char* LogLevelToString(LogLevel level) {
+    switch (level) {
+        case LogLevel::Trace: return "trace";
+        case LogLevel::Debug: return "debug";
+        case LogLevel::Info: return "info";
+        case LogLevel::Warn: return "warn";
+        case LogLevel::Error: return "error";
+        case LogLevel::Count: return "count";
+    }
+    return "unknown";
+}
+
 class Logger {
 public:
     static Logger& Get();
 
     void SetLevel(LogLevel level) { m_level = level; }
     LogLevel GetLevel() const { return m_level; }
+
+    // Read the current sink (used to restore it after temporarily swapping,
+    // e.g. the RPC log capture). Returns an empty function if none is set.
+    std::function<void(LogLevel, const std::string&)> GetSink() const {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return m_sink;
+    }
 
     // Route a formatted message elsewhere (e.g. to a file, the RPC log sink,
     // or the null backend used by tests).
@@ -36,7 +56,7 @@ public:
 private:
     Logger() = default;
     LogLevel m_level = LogLevel::Info;
-    std::mutex m_mutex;
+    mutable std::mutex m_mutex;
     std::function<void(LogLevel, const std::string&)> m_sink;
 };
 

@@ -103,3 +103,14 @@ target_include_directories(banal_renderer_tests PRIVATE "${CMAKE_CURRENT_SOURCE_
 target_link_libraries(banal_renderer_tests PRIVATE banalrenderer)
 
 add_test(NAME renderer COMMAND banal_renderer_tests)
+
+# Agent-control layer (spec 09, M9): command registry, JSON-RPC 2.0 framing,
+# authentication and the full request path through RpcServer. Headless.
+add_executable(banal_rpc_tests
+    test_main.cpp
+    test_rpc.cpp
+)
+target_include_directories(banal_rpc_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(banal_rpc_tests PRIVATE banalrpc banalecs)
+
+add_test(NAME rpc COMMAND banal_rpc_tests)

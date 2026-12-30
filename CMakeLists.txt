@@ -58,7 +58,7 @@ add_subdirectory(src/banal/scripting) # spec 09 — Lua 5.4 + sol2 scripting
 # on CPU so the renderer builds and tests headless.
 add_subdirectory(src/banal/renderer)
 # add_subdirectory(src/banal/editor)   # M8
-# add_subdirectory(src/banal/rpc)      # M9
+add_subdirectory(src/banal/rpc)      # M9 — agent-control JSON-RPC server + CLI/MCP
 
 add_executable(banalRuntime src/runtime/main.cpp)     # M1
 add_executable(banalEditor src/editor-app/main.cpp)   # M8
