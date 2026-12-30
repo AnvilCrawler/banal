@@ -138,3 +138,12 @@ dependency) and lavapipe for the headless golden-frame test.
 | 2026-12-29 | M0, M1, M12, M13 | Core done, builds green |
 | 2026-12-29 | M2 | ✅ done — banalasset (UUID, .meta, AssetManager, DerivedDataCache, PakPacker). 9/9 tests, ctest 3/3. Commit b850186. |
 | 2026-12-29 | M3 | ✅ done — banalecs (EnTT vendored behind Scene, 25 reflected components, hierarchy, .banalscene/.banalprefab JSON, prefabs with deferred propagation). 19/19 ECS cases (388 checks) + 12/12 core, ctest 4/4 in Debug and Dist. Commit d8fcd9c. Core fixes: Json int/float coercion + float-preserving dump, Ref/Scope nullptr interop. |
+| 2026-12-29 | M5 | ✅ done — banaphysics (deterministic 60Hz step, Transform<->RigidBody/Collider sync, contact handling, raycast, char-controller stub). 5/5 tests. Commit 0a09752. |
+| 2026-12-29 | M6 | ✅ done — banaudio (null-backend engine, VFS hook, groups, one-shot pool, ECS sync). 5/5 tests. Commit d4fb778. |
+| 2026-12-29 | M7 | ✅ done — banascript (Lua 5.4 + sol2, sandbox, watchdog, coroutines, hot-reload, ECS sync). 5/5 tests. Commit 1499b6a. |
+| 2026-12-29 | M5+M6+M7 | ✅ merged into main (0a09752, 0c1c30f, b34a073). Full ctest on merged main: 7/7 passing (core, asset, ecs, audio, scripting, runtime_smoke, physics). |
+
+## Push status
+
+Local `main` is at `b34a073` (M2+M3+M5+M6+M7+docs). **Not yet pushed to origin** —
+remote write is blocked in unattended mode; user must approve `git push origin main`.
