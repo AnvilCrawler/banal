@@ -74,6 +74,98 @@ function(banal_provide_entt)
   message(STATUS "EnTT: fetched ${BANAL_ENTT_TAG} (${BANAL_ENTT_SHA})")
 endfunction()
 
+# --- Lua 5.4 + sol2: the scripting layer (spec 02 dependency table, spec 09) -
+# Lua is a small C library and sol2 is header-only, so both follow the same
+# two-step rule as EnTT: the vendored copy under third_party/single_file wins
+# (offline builds, spec 02), otherwise the pinned archive is fetched.
+#
+# Lua's own build is a plain Makefile, so the fetched case is compiled here
+# from its src/*.c the same way the vendored case is; lua.c (the standalone
+# interpreter) and luac.c (the standalone compiler) are excluded because a
+# library must not define main().
+set(BANAL_LUA_VERSION "5.4.6")
+set(BANAL_LUA_URL "https://www.lua.org/ftp/lua-${BANAL_LUA_VERSION}.tar.gz")
+set(BANAL_LUA_SHA256 "7d5ea1b9cb6aa0b59ca3dde1c6adcb57ef83a1ba8e5432c0ecd06bf439b3ad88")
+set(BANAL_SOL2_TAG "v3.5.0")
+set(BANAL_SOL2_SHA "9190880c593dfb018ccf5cc9729ab87739709862")
+set(BANAL_SOL2_URL "https://github.com/ThePhD/sol2/archive/refs/tags/${BANAL_SOL2_TAG}.tar.gz")
+set(BANAL_SOL2_SHA256 "86c0f6d2836b184a250fc2907091c076bf53c9603dd291eaebade36cc342e13c")
+
+function(banal_provide_lua)
+  if(TARGET banal_lua)
+    return()
+  endif()
+
+  # Lua is C: the project() line declares CXX only, so the top-level
+  # CMakeLists.txt calls enable_language(C) next to this module's
+  # add_subdirectory. It must stay there — enable_language only publishes its
+  # compiler settings to the scope it is called from, and a function has its own.
+
+  # PROJECT_SOURCE_DIR, not CMAKE_CURRENT_SOURCE_DIR (see banal_provide_entt).
+  set(vendored_dir "${PROJECT_SOURCE_DIR}/third_party/single_file")
+  if(EXISTS "${vendored_dir}/lua/lua.h")
+    set(lua_src_dir "${vendored_dir}/lua")
+    message(STATUS "Lua: using vendored ${BANAL_LUA_VERSION} (${lua_src_dir})")
+  else()
+    include(FetchContent)
+    FetchContent_Declare(lua
+      URL      "${BANAL_LUA_URL}"
+      URL_HASH SHA256=${BANAL_LUA_SHA256}
+      DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    )
+    FetchContent_GetProperties(lua)
+    if(NOT lua_POPULATED)
+      FetchContent_Populate(lua)
+    endif()
+    set(lua_src_dir "${lua_SOURCE_DIR}/src")
+    message(STATUS "Lua: fetched ${BANAL_LUA_VERSION}")
+  endif()
+
+  file(GLOB lua_sources CONFIGURE_DEPENDS "${lua_src_dir}/*.c")
+  list(FILTER lua_sources EXCLUDE REGEX "/(lua|luac)\\.c$")
+  add_library(banal_lua STATIC ${lua_sources})
+  target_include_directories(banal_lua PUBLIC "${lua_src_dir}")
+  set_target_properties(banal_lua PROPERTIES POSITION_INDEPENDENT_CODE ON C_EXTENSIONS OFF)
+  if(MSVC)
+    # Lua's C uses fopen/strerror unconditionally; MSVC only warns, and the
+    # engine does not want third-party noise in its build log.
+    target_compile_definitions(banal_lua PRIVATE _CRT_SECURE_NO_WARNINGS)
+  endif()
+  # loadlib.c (pulled in only when the `package` library is opened) uses dlopen.
+  target_link_libraries(banal_lua PUBLIC ${CMAKE_DL_LIBS})
+endfunction()
+
+function(banal_provide_sol2)
+  if(TARGET banal_sol2)
+    return()
+  endif()
+
+  add_library(banal_sol2 INTERFACE)
+  target_compile_features(banal_sol2 INTERFACE cxx_std_20)
+
+  set(vendored_dir "${PROJECT_SOURCE_DIR}/third_party/single_file")
+  if(EXISTS "${vendored_dir}/sol/sol.hpp")
+    target_include_directories(banal_sol2 INTERFACE "${vendored_dir}")
+    message(STATUS "sol2: using vendored ${BANAL_SOL2_TAG} (${vendored_dir}/sol/sol.hpp)")
+  else()
+    include(FetchContent)
+    FetchContent_Declare(sol2
+      URL      "${BANAL_SOL2_URL}"
+      URL_HASH SHA256=${BANAL_SOL2_SHA256}
+      DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    )
+    FetchContent_GetProperties(sol2)
+    if(NOT sol2_POPULATED)
+      FetchContent_Populate(sol2)
+    endif()
+    # Header-only use: sol2's own CMakeLists would add its tests/examples.
+    target_include_directories(banal_sol2 INTERFACE "${sol2_SOURCE_DIR}/include")
+    message(STATUS "sol2: fetched ${BANAL_SOL2_TAG} (${BANAL_SOL2_SHA})")
+  endif()
+
+  target_link_libraries(banal_sol2 INTERFACE banal_lua)
+endfunction()
+
 # --- Example pinned fetches (disabled until their milestone needs them) -----
 # include(FetchContent)
 # set(NLOHMANN_JSON_SHA "…")   # 3.x release commit
