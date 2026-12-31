@@ -244,7 +244,7 @@ void VulkanResource::Initialize() {
 
     VkImageCreateInfo info{};
     info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-    info.imageType = arraySize > 1 ? VK_IMAGE_TYPE_2D_ARRAY : VK_IMAGE_TYPE_2D;
+    info.imageType = VK_IMAGE_TYPE_2D;
     info.format = ToVkFormat(m_desc.format);
     if (info.format == VK_FORMAT_UNDEFINED) info.format = VK_FORMAT_R8G8B8A8_UNORM;
     info.extent = {width, height, m_desc.depth > 0 ? m_desc.depth : 1u};

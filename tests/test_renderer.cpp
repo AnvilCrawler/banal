@@ -181,10 +181,7 @@ BS_TEST_CASE(RenderSceneDumpsDrawsIntoForwardPass) {
 #ifdef BS_RENDERER_HAS_VULKAN
 BS_TEST_CASE(VulkanBackendClearsAndReadsBackColorTarget) {
     auto dev = CreateVulkanDevice();
-    if (dev == nullptr) {
-        BS_WARN("Vulkan backend unavailable on this host");
-        return;
-    }
+    if (dev == nullptr) return;
     BS_CHECK(std::string(dev->GetName()) == std::string("Vulkan (offscreen)"));
 
     ResourceDesc desc;
