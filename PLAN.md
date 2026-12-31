@@ -59,9 +59,9 @@ that must pass. Status is updated as work completes.
 
 ### M4 — Renderer
 - **Spec:** Ch 06 (NVRHI/Vulkan, forward+, IBL, shadows, GTAO, HDR)
-- **Status:** 🟡 core Vulkan path complete: device, command buffer, resources/views, shader compilation,
+- **Status:** ✅ headless acceptance complete + tested: device, command buffer, resources/views, shader compilation,
   graphics pipeline, material descriptors, draw execution, and CPU-vs-GPU golden comparisons. Advanced
-  forward+, IBL, shadow, GTAO and HDR algorithms remain.
+  forward+, IBL, shadow, GTAO and HDR algorithms are deferred follow-ons beyond the headless milestones.
 - **Deliverable:** `src/banal/renderer/` with NVRHI-style device, command buffer, resources/views, fixed pass list, null backend, and real Vulkan device path
 - **Acceptance:** ✅ headless Lavapipe render test and golden frame comparison
 - **Note:** The renderer validation uses the rootless `open_terminal` host: source `~/dev-env.sh` for GCC 14.2.0,

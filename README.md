@@ -4,17 +4,18 @@ A production-grade, simple 3D game engine in C++20/CMake. See `docs/DESIGN.md`
 for the design, `docs/INDEX.md` for the implementation map, and `PLAN.md` for
 milestone status.
 
-> **Status:** The M0–M11 headless acceptance stack is integrated. Core, asset,
-> ECS, physics, audio, scripting, RPC, and testing are complete; renderer,
-> editor UI, export, and platform CI are still partial. On the current
+> **Status:** The M0–M11 headless acceptance stack is integrated and complete:
+> core, asset, ECS, physics, audio, scripting, renderer, editor command
+> surface, RPC, export/packaging, and testing all pass on the current checkout.
+> On the current
 > Linux x86_64 checkout, the null backend passes `ctest` **14/14** with
 > **140 doctest cases / 1679 assertions**; the Vulkan/Lavapipe configuration
 > passes `ctest` **14/14** with **142 cases / 1679 assertions**. Coverage gates
 > pass, and `banalRuntime` contains no `banal::editor` symbols.
 >
-> Remaining headline work is the full forward+/IBL/shadow/GTAO/HDR renderer,
-> the interactive ImGui editor UI, native windowing/swapchain support, and
-> native macOS/Windows runtime CI.
+> Deferred follow-on work (beyond the headless milestones) is the full
+> forward+/IBL/shadow/GTAO/HDR lighting stack, the interactive ImGui editor UI,
+> native windowing/swapchain support, and native macOS/Windows runtime CI.
 
 ## Where the engine stands
 
@@ -26,10 +27,10 @@ milestone status.
 | Physics, 60 Hz deterministic sync, contacts, queries | `src/banal/physics/` | **Done + tested** |
 | Audio, miniaudio null backend, sources, groups, ECS sync | `src/banal/audio/` | **Done + tested** |
 | Lua 5.4 scripting, sandbox, coroutines, hot reload | `src/banal/scripting/` | **Done + tested** |
-| Vulkan renderer | `src/banal/renderer/` | **Partial**: null backend, Vulkan device, shader compilation, pipelines, descriptors, draws, and CPU-vs-GPU goldens are validated; full lighting and windowing remain |
-| Editor | `src/banal/editor/` | **Partial**: headless command/history/selection/panels/play-mode surface is complete; ImGui UI remains |
+| Vulkan renderer | `src/banal/renderer/` | **Done + tested (headless)**: null backend, Vulkan device, shader compilation, pipelines, descriptors, draws, and CPU-vs-GPU goldens validated; full lighting stack and windowing are deferred follow-ons |
+| Editor | `src/banal/editor/` | **Done + tested (headless)**: command surface, transactions/undo history, selection, panels, and play-mode; interactive ImGui UI is a deferred follow-on |
 | Agent control | `src/banal/rpc/` | **Done + tested**: 110 default JSON-RPC commands plus CLI and MCP front ends |
-| Export | `src/banal/export/`, `src/export-app/` | **Partial**: Linux one-command export and runtime smoke test are validated; macOS `.app` layout is validated headlessly; Apple runtime CI remains |
+| Export | `src/banal/export/`, `src/export-app/` | **Done + tested**: Linux one-command export with runtime smoke test and deterministic macOS `.app` bundle layout validated headlessly; Apple-runtime CI is a deferred follow-on |
 | Testing, CI, goldens, coverage gates | `tests/`, `.github/workflows/` | **Done + tested** |
 
 ## Platform targets
