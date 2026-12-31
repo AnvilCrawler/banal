@@ -124,10 +124,13 @@ target_compile_definitions(banal_renderer_tests PRIVATE
 target_link_libraries(banal_renderer_tests PRIVATE banalrenderer)
 target_link_libraries(banal_windowing_tests PRIVATE banalrenderer)
 target_include_directories(banal_windowing_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
- target_compile_definitions(banal_windowing_tests PRIVATE BS_RENDERER_WINDOWING=1)
 
 add_test(NAME renderer COMMAND banal_renderer_tests)
-add_test(NAME windowing COMMAND banal_windowing_tests)
+# The windowing ctest entry only exists with both windowing and the Vulkan
+# backend; windowless builds keep the exact same ctest set as before.
+if(BS_RENDERER_WINDOWING AND BS_RENDERER_VULKAN)
+    add_test(NAME windowing COMMAND banal_windowing_tests)
+endif()
 
 # Agent-control layer (spec 09, M9): command registry, JSON-RPC 2.0 framing,
 # authentication and the full request path through RpcServer. Headless.
