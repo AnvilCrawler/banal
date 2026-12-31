@@ -23,6 +23,11 @@ set_target_properties(banalrenderer PROPERTIES CXX_EXTENSIONS OFF)
 target_link_libraries(banalrenderer PUBLIC banalcore)
 
 option(BS_RENDERER_VULKAN "Build the real Vulkan renderer backend" OFF)
+option(BS_RENDERER_WINDOWING "Enable windowing and swapchain support" OFF)
+
+if(BS_RENDERER_WINDOWING)
+  target_compile_definitions(banalrenderer PUBLIC BS_RENDERER_WINDOWING=1)
+endif()
 
 if(BS_RENDERER_VULKAN)
   set(BANAL_VULKAN_SDK_HINT "$ENV{VULKAN_SDK}")

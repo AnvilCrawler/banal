@@ -21,7 +21,9 @@
 
 #include <cmath>
 #include <cstddef>
+#include <cstdio>
 #include <cstring>
+#include <algorithm>
 #include <csignal>
 #include <csetjmp>
 #include <memory>
@@ -145,12 +147,17 @@ private:
     VkDevice m_device = VK_NULL_HANDLE;
     VkQueue m_queue = VK_NULL_HANDLE;
     VkCommandPool m_commandPool = VK_NULL_HANDLE;
+    VkSurfaceKHR m_surface = VK_NULL_HANDLE;
+    bool m_headlessSupported = false;
     u32 m_queueFamily = 0;
     ResourceId m_nextId = 0;
     VkPhysicalDeviceMemoryProperties m_memoryProperties{};
     std::unordered_map<ResourceId, std::shared_ptr<VulkanResource>> m_resources;
     std::unordered_map<ResourceId, std::shared_ptr<VulkanResourceView>> m_views;
     std::unordered_map<VkFormat, VkRenderPass> m_renderPasses;
+
+    bool IsHeadlessSurfaceSupported() const { return m_headlessSupported; }
+    VkSurfaceKHR GetSurface() const { return m_surface; }
 };
 
 // ---------------------------------------------------------------- memory helpers (after VulkanDevice)
@@ -885,7 +892,29 @@ VulkanDevice::VulkanDevice() {
     VkInstanceCreateInfo instanceInfo{};
     instanceInfo.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
     instanceInfo.pApplicationInfo = &app;
+#ifdef BS_RENDERER_WINDOWING
+    fprintf(stderr, "[debug] windowing branch, supported=%d\n", (int)m_headlessSupported);
+    std::vector<const char*> enabledExtensions;
+    {
+        std::vector<const char*> wanted = { VK_KHR_SURFACE_EXTENSION_NAME, VK_EXT_HEADLESS_SURFACE_EXTENSION_NAME };
+        u32 extCount = 0;
+        CheckVk("vkEnumerateInstanceExtensionProperties", vkEnumerateInstanceExtensionProperties(nullptr, &extCount, nullptr));
+        std::vector<VkExtensionProperties> available(extCount);
+        CheckVk("vkEnumerateInstanceExtensionProperties", vkEnumerateInstanceExtensionProperties(nullptr, &extCount, available.data()));
+        for (const char* ext : wanted) {
+            for (const VkExtensionProperties& prop : available) {
+                if (std::strcmp(prop.extensionName, ext) == 0) { enabledExtensions.push_back(ext); break; }
+            }
+        }
+        m_headlessSupported = std::find(enabledExtensions.begin(), enabledExtensions.end(), VK_EXT_HEADLESS_SURFACE_EXTENSION_NAME) != enabledExtensions.end();
+        fprintf(stderr, "[debug] enabled instance extensions: %zu\n", enabledExtensions.size());
+        for (const char* e : enabledExtensions) fprintf(stderr, "  %s\n", e);
+        instanceInfo.enabledExtensionCount = static_cast<u32>(enabledExtensions.size());
+        instanceInfo.ppEnabledExtensionNames = enabledExtensions.data();
+    }
+#endif
     CheckVk("vkCreateInstance", vkCreateInstance(&instanceInfo, nullptr, &m_instance));
+    fprintf(stderr, "[debug] after vkCreateInstance\n");
 
     u32 count = 0;
     CheckVk("vkEnumeratePhysicalDevices", vkEnumeratePhysicalDevices(m_instance, &count, nullptr));
@@ -930,6 +959,26 @@ VulkanDevice::VulkanDevice() {
     poolInfo.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT | VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
     poolInfo.queueFamilyIndex = m_queueFamily;
     CheckVk("vkCreateCommandPool", vkCreateCommandPool(m_device, &poolInfo, nullptr, &m_commandPool));
+
+#ifdef BS_RENDERER_WINDOWING
+    // Create headless surface for offscreen rendering when VK_EXT_headless_surface is available.
+    if (m_headlessSupported) {
+        auto fpCreateHeadlessSurface = reinterpret_cast<PFN_vkCreateHeadlessSurfaceEXT>(
+            vkGetInstanceProcAddr(m_instance, "vkCreateHeadlessSurfaceEXT"));
+        if (!fpCreateHeadlessSurface) {
+            throw std::runtime_error("BS_RENDERER_WINDOWING enabled but vkCreateHeadlessSurfaceEXT not available");
+        }
+        VkHeadlessSurfaceCreateInfoEXT hsc{};
+        hsc.sType = VK_STRUCTURE_TYPE_HEADLESS_SURFACE_CREATE_INFO_EXT;
+        hsc.flags = 0;
+        VkResult surfaceResult = fpCreateHeadlessSurface(m_instance, &hsc, nullptr, &m_surface);
+        if (surfaceResult != VK_SUCCESS) {
+            throw std::runtime_error("vkCreateHeadlessSurfaceEXT failed: " + std::to_string(static_cast<int>(surfaceResult)));
+        }
+    } else {
+        fprintf(stderr, "[banal/renderer] VK_EXT_headless_surface not available; headless surface creation skipped\n");
+    }
+#endif
 }
 
 VulkanDevice::~VulkanDevice() {
@@ -944,6 +993,11 @@ VulkanDevice::~VulkanDevice() {
         vkDestroyCommandPool(m_device, m_commandPool, nullptr);
     }
     if (m_device != VK_NULL_HANDLE) vkDestroyDevice(m_device, nullptr);
+    if (m_instance != VK_NULL_HANDLE && m_surface != VK_NULL_HANDLE) {
+        auto fpDestroySurface = reinterpret_cast<PFN_vkDestroySurfaceKHR>(
+            vkGetInstanceProcAddr(m_instance, "vkDestroySurfaceKHR"));
+        if (fpDestroySurface) fpDestroySurface(m_instance, m_surface, nullptr);
+    }
     if (m_instance != VK_NULL_HANDLE) vkDestroyInstance(m_instance, nullptr);
 }
 
@@ -1151,7 +1205,11 @@ std::shared_ptr<IPipeline> VulkanDevice::CreateGraphicsPipeline(const PipelineDe
 std::shared_ptr<IDevice> CreateVulkanDevice() {
     try {
         return std::make_shared<VulkanDevice>();
+    } catch (const std::exception& e) {
+        fprintf(stderr, "banal/renderer: VulkanDevice constructor failed: %s\n", e.what());
+        return nullptr;
     } catch (...) {
+        fprintf(stderr, "banal/renderer: VulkanDevice constructor failed (unknown exception)\n");
         return nullptr;
     }
 }

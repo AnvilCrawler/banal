@@ -113,12 +113,21 @@ add_executable(banal_renderer_tests
     test_main.cpp
     test_renderer.cpp
 )
+
+add_executable(banal_windowing_tests
+    test_main.cpp
+    test_windowing.cpp
+)
 target_include_directories(banal_renderer_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_definitions(banal_renderer_tests PRIVATE
     BANAL_TEST_GOLDEN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/golden")
 target_link_libraries(banal_renderer_tests PRIVATE banalrenderer)
+target_link_libraries(banal_windowing_tests PRIVATE banalrenderer)
+target_include_directories(banal_windowing_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+ target_compile_definitions(banal_windowing_tests PRIVATE BS_RENDERER_WINDOWING=1)
 
 add_test(NAME renderer COMMAND banal_renderer_tests)
+add_test(NAME windowing COMMAND banal_windowing_tests)
 
 # Agent-control layer (spec 09, M9): command registry, JSON-RPC 2.0 framing,
 # authentication and the full request path through RpcServer. Headless.
@@ -185,6 +194,7 @@ foreach(banal_test_target IN ITEMS
         banal_physics_tests
         banal_editor_tests
         banal_renderer_tests
+        banal_windowing_tests
         banal_rpc_tests
         banal_export_tests
         banal_export_macos_tests
