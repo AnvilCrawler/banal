@@ -19,6 +19,7 @@
 #include <banal/core/Memory.hpp>
 
 #include <string>
+#include <vector>
 
 struct ma_engine;
 
@@ -78,6 +79,8 @@ public:
     GroupHandle EnsureGroup(const std::string& name, const std::string& parent = "master");
     bool HasGroup(const std::string& name) const;
     GroupHandle FindGroup(const std::string& name) const;
+    // Every loaded group, in creation order (index 0 is always "master").
+    std::vector<std::string> ListGroups() const;
     void SetGroupVolume(const std::string& name, f32 volume);
     // Effective volume (0 while muted).
     f32 GetGroupVolume(const std::string& name) const;

@@ -342,6 +342,16 @@ GroupHandle AudioEngine::FindGroup(const std::string& name) const {
     return kInvalidGroup;
 }
 
+std::vector<std::string> AudioEngine::ListGroups() const {
+    std::vector<std::string> names;
+    for (const GroupEntry& group : m_pImpl->groups) {
+        if (group.loaded) {
+            names.push_back(group.name);
+        }
+    }
+    return names;
+}
+
 void AudioEngine::SetGroupVolume(const std::string& name, f32 volume) {
     if (GroupEntry* group = m_pImpl->FindGroup(name)) {
         group->volume = volume;

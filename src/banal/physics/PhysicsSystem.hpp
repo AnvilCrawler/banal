@@ -21,6 +21,9 @@ public:
         return m_world.raycast(origin, direction, maxDistance);
     }
 
+    // Drop every simulated body (the next update resyncs from the scene).
+    void Reset() { m_world.reset(); }
+
 private:
     PhysicsWorld m_world;
 };
