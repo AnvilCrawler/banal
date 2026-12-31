@@ -152,17 +152,51 @@ that must pass. Status is updated as work completes.
 ## Next up
 
 The integrated branch has completed the headless acceptance criteria for M0–M11.
-The remaining roadmap work is feature/platform polish rather than missing core
-integration:
+The follow-on deferred work is now planned as M12–M15:
 
-1. **M4 renderer:** implement the full forward+, IBL, shadow, GTAO and HDR
-   lighting algorithms, then add scene-level golden comparisons.
-2. **M8 editor:** build the interactive ImGui docking/hierarchy/inspector/console
-   UI and asset browser on top of the completed headless command surface.
-3. **M10 packaging:** run Apple runtime verification for the generated macOS `.app`
-   and MoltenVK bundle on a macOS runner.
-4. **Platform CI:** move Vulkan/Lavapipe from the local rootless host to a
-   self-hosted runner.
+### M12 — Full lighting stack
+- **Spec:** Ch 06 (forward+, IBL, shadows, GTAO, HDR)
+- **Status:** 📋 planned
+- **Deliverable:** additional passes on the fixed pass list — directional shadow
+  depth pass with PCF, forward+ cluster-less multi-light PBR (Cook-Torrance) main
+  pass, HDR RGBA16F target, analytic-sky IBL (split-sum approximation), GTAO
+  ambient occlusion, and ACES tonemap + bloom composite pass. All shaders stay on
+  the runtime GLSL→SPIR-V compile path.
+- **Acceptance:** deterministic scene-level goldens (Lavapipe) at test resolution
+  plus null-backend feature checks; full existing suite stays green on both builds.
+
+### M13 — Windowing & swapchain
+- **Spec:** Ch 06 (NVRHI-adjacent window/swapchain), Ch 21 (platform)
+- **Status:** 📋 planned
+- **Deliverable:** `IWindow` abstraction with a GLFW/X11 backend and a null stub,
+  Vulkan swapchain creation/resize/present in the Vulkan device under
+  `BS_RENDERER_WINDOWING`, and `banalRuntime` opening a window when one is
+  available.
+- **Acceptance:** headless-under-Xvfb test creates window + swapchain on Lavapipe,
+  renders and presents a frame, golden readback matches; windowless CI unchanged.
+
+### M14 — Interactive editor UI
+- **Spec:** Ch 10 (ImGui docking/hierarchy/inspector/console), Ch 20 (UI/UX tokens)
+- **Status:** 📋 planned
+- **Deliverable:** Dear ImGui vendored, `banal::ui` inside the editor drawing
+  hierarchy/inspector/console/asset-browser windows from the existing view models;
+  ImGui draw lists rendered through banal's own renderer; `banalEditor` gains a
+  windowed mode (M13) while the headless command surface remains the test path.
+- **Acceptance:** headless ImGui frame build (NewFrame→Render→ImDrawData) matches
+  view-model state in tests; windowed editor smoke test under Xvfb; runtime keeps
+  zero editor/UI symbols.
+
+### M15 — Apple runtime CI
+- **Spec:** Ch 21 (platform support / CI)
+- **Status:** 📋 planned
+- **Deliverable:** GitHub Actions `macos-14` workflow: build, ctest,
+  `banalExport --platform macos`, then execute the generated `.app` binary
+  headless (3-frame smoke) as real Apple-runtime verification.
+- **Acceptance:** green workflow run on `main` with the bundle launched on
+  arm64 macOS.
+
+Integration order: M15 first (independent), M12 before M13 in the renderer,
+M14 lands on top of M13's window for its windowed mode.
 
 ## Progress log
 
