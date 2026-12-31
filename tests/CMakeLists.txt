@@ -114,3 +114,22 @@ target_include_directories(banal_rpc_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}"
 target_link_libraries(banal_rpc_tests PRIVATE banalrpc banalecs)
 
 add_test(NAME rpc COMMAND banal_rpc_tests)
+
+# Export pipeline (spec 11, M10): validate → collect → deterministic .pak →
+# platform layout → packaged runtime smoke.
+add_executable(banal_export_tests
+    test_main.cpp
+    test_export.cpp
+)
+target_include_directories(banal_export_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(banal_export_tests PRIVATE banalcore banalecs banalasset banal_export)
+target_compile_definitions(banal_export_tests PRIVATE
+    BANAL_EXPORT_TEST_PROJECT_DIR="${CMAKE_CURRENT_BINARY_DIR}/banal_export_project"
+    BANAL_RUNTIME_BINARY="$<TARGET_FILE:banalRuntime>")
+
+add_test(NAME export COMMAND banal_export_tests)
+
+add_test(NAME export_runtime_smoke
+         COMMAND $<TARGET_FILE:banalRuntime> --pak
+                 "${CMAKE_CURRENT_BINARY_DIR}/banal_export_project/out-a/ExportGame/Assets/ExportGame.bpak")
+set_tests_properties(export_runtime_smoke PROPERTIES DEPENDS export)
