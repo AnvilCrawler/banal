@@ -177,3 +177,55 @@ BS_TEST_CASE(RenderSceneDumpsDrawsIntoForwardPass) {
     BS_CHECK_EQ(renderer.GetDrawCalls(), 3);
     BS_CHECK(std::string(list[1].name) == std::string("ForwardPlus"));
 }
+
+#ifdef BS_RENDERER_HAS_VULKAN
+BS_TEST_CASE(VulkanBackendClearsAndReadsBackColorTarget) {
+    auto dev = CreateVulkanDevice();
+    if (dev == nullptr) {
+        BS_WARN("Vulkan backend unavailable on this host");
+        return;
+    }
+    BS_CHECK(std::string(dev->GetName()) == std::string("Vulkan (offscreen)"));
+
+    ResourceDesc desc;
+    desc.type = ResourceType::Texture;
+    desc.format = Format::RGBA8_UNORM;
+    desc.width = 4;
+    desc.height = 4;
+    desc.cpuAccessible = true;
+    auto res = dev->CreateResource(desc);
+    BS_CHECK(res != nullptr);
+    BS_CHECK_EQ(res->GetDataSize(), static_cast<u64>(4 * 4 * 4));
+
+    ResourceViewDesc view;
+    view.type = ResourceViewType::RenderTarget;
+    view.format = Format::RGBA8_UNORM;
+    view.resource = res->GetId();
+    auto rtv = dev->CreateView(view);
+    BS_CHECK(rtv != nullptr);
+
+    Pass pass;
+    pass.name = "clear";
+    pass.clearColor = {0.25f, 0.5f, 0.75f, 1.0f};
+    pass.renderTargets.push_back(rtv.get());
+
+    PassList list;
+    list.Add(pass);
+
+    RendererConfig cfg;
+    cfg.width = 4;
+    cfg.height = 4;
+    Renderer renderer(dev, cfg);
+    renderer.Render(list);
+
+    const auto& fb = renderer.GetFramebuffer();
+    BS_CHECK_EQ(fb.size(), static_cast<u64>(4 * 4 * 4));
+    for (u64 i = 0; i < fb.size(); i += 4) {
+        BS_CHECK_EQ(fb[i], ToByte(0.25f));
+        BS_CHECK_EQ(fb[i + 1], ToByte(0.5f));
+        BS_CHECK_EQ(fb[i + 2], ToByte(0.75f));
+        BS_CHECK_EQ(fb[i + 3], ToByte(1.0f));
+    }
+    BS_CHECK_EQ(renderer.GetTransitions(), 1);
+}
+#endif

@@ -45,10 +45,10 @@ that must pass. Status is updated as work completes.
 
 ### M4 — Renderer
 - **Spec:** Ch 06 (NVRHI/Vulkan, forward+, IBL, shadows, GTAO, HDR)
-- **Status:** 📦 scaffold (NVRHI abstraction + headless null backend; real Vulkan backend deferred — see note)
-- **Deliverable:** `src/banal/renderer/` with NVRHI-style device, command buffer, resources/views, fixed pass list, null backend
-- **Acceptance:** headless lavapipe render test, golden frame comparison — *deferred to a GPU/Vulkan environment*
-- **Note:** The renderer's acceptance criteria require the Vulkan SDK + lavapipe (the only system dependency). This container is unprivileged (no root, no GPU), so the scaffold ships a **null backend** that runs the whole pipeline on CPU (clears fill a CPU buffer, draws are counted) so the renderer builds and tests headless. The real Vulkan backend implements the same `IDevice`/`ICommandBuffer`/`IResource`/`IResourceView` interfaces and is selected behind `BS_RENDERER_VULKAN`.
+- **Status:** 🚧 in progress (NVRHI abstraction + null backend complete; real Vulkan backend unblocked by rootless Vulkan SDK/Lavapipe build host; initial offscreen device/clear/readback increment in progress)
+- **Deliverable:** `src/banal/renderer/` with NVRHI-style device, command buffer, resources/views, fixed pass list, null backend, and real Vulkan device path
+- **Acceptance:** headless lavapipe render test, golden frame comparison
+- **Note:** The renderer's acceptance criteria require the Vulkan SDK + lavapipe (the only system dependency). The original `/home/hermes` container is unprivileged, so the scaffold initially shipped a **null backend** that runs the whole pipeline on CPU. The `open_terminal` workspace now provides a rootless development host: source `~/dev-env.sh` for GCC 14.2.0, CMake 3.31.6, Ninja 1.12.1, Vulkan SDK 1.4.370.0, and Mesa Lavapipe. The real Vulkan backend implements the same `IDevice`/`ICommandBuffer`/`IResource`/`IResourceView` interfaces and is selected behind `BS_RENDERER_VULKAN`.
 
 ### M5 — Physics
 - **Spec:** Ch 07 (Jolt, components, ECS sync, character controller, queries)
@@ -152,6 +152,14 @@ questions), M16 (Glossary), M17 (Decisions & rationale) are still ⬜ pending.
 | 2026-12-29 | M5+M6+M7 | ✅ merged into main (0a09752, 0c1c30f, b34a073). Full ctest on merged main: 7/7 passing (core, asset, ecs, audio, scripting, runtime_smoke, physics). |
 | 2026-12-30 | M4 | 📦 scaffold — banalrenderer (NVRHI-style IDevice/ICommandBuffer/IResource/IResourceView + fixed 3-pass list: DepthNormalPrepass, ForwardPlus, PostHDR; null backend runs the pipeline on CPU). Builds clean, 6/6 renderer cases (82 checks) + full ctest 8/8. Real Vulkan backend deferred to a GPU/lavapipe host (the only system dependency; container is unprivileged, no root/GPU). Commit pending. |
 | 2026-12-30 | M9 | 📦 scaffold complete — banalrpc (JSON-RPC/HTTP server, token auth, RPC/HTTP/MCP/CLI front-ends, shared command registry, 34 default commands). RPC IDs are exposed 1-based so JSON callers can use 0 as "missing" while raw EnTT IDs remain internal. 23/23 RPC cases (86 checks), MCP `tools/list` smoke-tested, full ctest 9/9. Remaining M9 command families deferred. |
+| 2026-12-30 | M4 environment | ✅ rootless build/test host established in `open_terminal`: `. ~/dev-env.sh` enables GCC 14.2.0, CMake 3.31.6, Ninja 1.12.1, Vulkan SDK 1.4.370.0, and Mesa Lavapipe CPU driver. A full CMake+Ninja C/C++ smoke build and `vulkaninfo` passed. This unblocks the real Vulkan renderer increment. |
+
+## Development environment
+
+- Primary editable checkout: `/home/hermes/banal`.
+- Rootless build/test host: `open_terminal` workspace `~/banal-work`.
+- Activate the toolchain in `open_terminal`: `. "$HOME/dev-env.sh"`.
+- It exposes GCC 14.2.0, CMake 3.31.6, Ninja 1.12.1, Vulkan SDK 1.4.370.0, and Mesa Lavapipe CPU. Renderer tests requiring Vulkan are built with `-DBS_RENDERER_VULKAN=ON`.
 
 ## Push status
 

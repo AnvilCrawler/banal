@@ -22,4 +22,11 @@ public:
 // buffer so the framebuffer can be read back and golden-compared.
 std::shared_ptr<IDevice> CreateNullDevice();
 
+// Real backend: compiled only when the renderer is configured with BS_RENDERER_VULKAN.
+// It creates an offscreen VkDevice (no swapchain) and reads render targets back through
+// a host-visible staging buffer.
+#ifdef BS_RENDERER_HAS_VULKAN
+std::shared_ptr<IDevice> CreateVulkanDevice();
+#endif
+
 } // namespace banal::rhi
