@@ -1,65 +1,102 @@
 # banal Game Engine
 
-A production-grade, simple 3D game engine in C++20/CMake. See the design
-specification (`docs/`) for goals, architecture, and the full milestone plan.
+A production-grade, simple 3D game engine in C++20/CMake. See `docs/DESIGN.md`
+for the design, `docs/INDEX.md` for the implementation map, and `PLAN.md` for
+milestone status.
 
-> **Status:** foundation milestone (core systems) implemented and unit-tested in
-> code; the renderer, physics, audio, scripting, editor and agent-control layers
-> are scaffolded and pending their milestones. See `docs/INDEX.md` for the map.
+> **Status:** The M0–M11 headless acceptance stack is integrated. Core, asset,
+> ECS, physics, audio, scripting, RPC, and testing are complete; renderer,
+> editor UI, export, and platform CI are still partial. On the current
+> Linux x86_64 checkout, the null backend passes `ctest` **14/14** with
+> **140 doctest cases / 1679 assertions**; the Vulkan/Lavapipe configuration
+> passes `ctest` **14/14** with **142 cases / 1679 assertions**. Coverage gates
+> pass, and `banalRuntime` contains no `banal::editor` symbols.
+>
+> Remaining headline work is the full forward+/IBL/shadow/GTAO/HDR renderer,
+> the interactive ImGui editor UI, native windowing/swapchain support, and
+> native macOS/Windows runtime CI.
 
-## What "banal" is
+## Where the engine stands
 
-| Spec requirement | Where it lives | Status |
+| Subsystem | Path | Status |
 |---|---|---|
-| Rendering on NVRHI over Vulkan | `src/banal/renderer/` | pending (M6) |
-| Standalone editor, AI-controlled | `src/banal/editor/`, `src/banal/rpc/` | pending (M8–M9) |
-| Lua scripting (sol2) | `src/banal/scripting/` | pending (M5) |
-| Jolt physics | `src/banal/physics/` | pending (M3) |
-| miniaudio audio | `src/banal/audio/` | pending (M4) |
-| One-command export | export step in `docs/` | pending (M12) |
-| **Core systems (types, memory, logging, reflection, JSON serialization, app loop)** | `src/banal/core/` | **done + tested** |
+| Core types, logging, memory, reflection, JSON, app loop | `src/banal/core/` | **Done + tested** |
+| Assets, `.meta` files, UUID handles, derived cache, `.pak` packing | `src/banal/asset/` | **Done + tested** |
+| ECS, hierarchy, components, scene/prefab JSON | `src/banal/ecs/` | **Done + tested** |
+| Physics, 60 Hz deterministic sync, contacts, queries | `src/banal/physics/` | **Done + tested** |
+| Audio, miniaudio null backend, sources, groups, ECS sync | `src/banal/audio/` | **Done + tested** |
+| Lua 5.4 scripting, sandbox, coroutines, hot reload | `src/banal/scripting/` | **Done + tested** |
+| Vulkan renderer | `src/banal/renderer/` | **Partial**: null backend, Vulkan device, shader compilation, pipelines, descriptors, draws, and CPU-vs-GPU goldens are validated; full lighting and windowing remain |
+| Editor | `src/banal/editor/` | **Partial**: headless command/history/selection/panels/play-mode surface is complete; ImGui UI remains |
+| Agent control | `src/banal/rpc/` | **Done + tested**: 110 default JSON-RPC commands plus CLI and MCP front ends |
+| Export | `src/banal/export/`, `src/export-app/` | **Partial**: Linux one-command export and runtime smoke test are validated; macOS `.app` layout is validated headlessly; Apple runtime CI remains |
+| Testing, CI, goldens, coverage gates | `tests/`, `.github/workflows/` | **Done + tested** |
 
-## The core (done)
+## Platform targets
 
-`src/banal/core/` is dependency-free — it builds with only a C++20 compiler:
+| Platform | Current status |
+|---|---|
+| **Ubuntu/Linux x86_64** | **Validated**: local `ctest`, CI build/test, runtime export smoke, null renderer, and Vulkan/Lavapipe validation. |
+| **Windows** | Design target and portable/export layout support; no Windows CI build or runtime validation yet. |
+| **macOS** | Design target and `.app` bundle export support; no Apple-runtime, Mach-O launch, or MoltenVK CI validation yet. |
 
-- `Base.hpp` — scalar/vector types (`Vec2/3/4`, `Color`, ints).
-- `Memory.hpp` — `Ref` (shared), `Scope` (exclusive), `InplaceDeleter`.
-- `Logging.hpp` / `Asserts.hpp` — leveled logger + assertions (`BS_DIST` strips asserts).
-- `Json.hpp` — self-contained JSON value (parse + deterministic dump).
-- `Reflection.hpp` — **the one reflection registry**; `BS_REFLECT` registers a
-  type and drives serialization, the inspector, Lua field access and RPC schemas.
-- `Serialization.hpp` — reflect-based JSON (de)serialization, recursing into
-  nested reflected types.
-- `Time.hpp` / `Event.hpp` / `App.hpp` — clock, event queue, app/layer loop.
+The current runtime and editor are **headless**. The Vulkan backend is
+offscreen only: it validates device, shader, pipeline, descriptor, draw, and
+golden-frame behavior, but there is no native window or swapchain path yet.
 
 ## Build & test
 
-Requires a C++20 compiler and CMake ≥ 3.20. The core and tests need nothing
-else; the full engine adds the Vulkan SDK (only system dependency) and
-FetchContent deps pinned to SHAs (see `cmake/ThirdParty.cmake`).
+Requires a C++20 compiler and CMake ≥ 3.20. The default build uses the null
+renderer and does not require the Vulkan SDK.
 
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
 cmake --build build -j
-ctest --test-dir build --output-on-failure   # core unit tests
-./build/bin/banalRuntime                       # headless smoke test
+ctest --test-dir build --output-on-failure
+./build/bin/banalRuntime
+```
+
+Build the real offscreen Vulkan backend with the Vulkan SDK available:
+
+```bash
+cmake -S . -B build-vulkan -DCMAKE_BUILD_TYPE=Debug -DBS_RENDERER_VULKAN=ON
+cmake --build build-vulkan -j
+ctest --test-dir build-vulkan --output-on-failure
+```
+
+Useful executables:
+
+```text
+banalRuntime   headless runtime / packaged game target
+banalEditor    headless editor command surface
+banalExport    validate → collect → cook → pak → export layout
+banalctl       JSON-RPC control CLI
+banalctl-mcp   MCP stdio front end
+```
+
+Coverage is generated from the test builds:
+
+```bash
+./scripts/coverage.sh build-coverage
 ```
 
 ## Layout
 
-```
-src/banal/core/     core library (dependency-free)
-src/banal/{ecs,physics,audio,scripting,renderer,editor,rpc}/   subsystems (scaffold)
-src/runtime/        banalRuntime executable
-src/editor-app/     banalEditor executable
-tests/              unit tests (harness; CI swaps in doctest)
-third_party/        vendored single-file headers + pinned FetchContent
-docs/               the design specification (chapters 01–20)
+```text
+src/banal/core/          core library
+src/banal/{asset,ecs,physics,audio,scripting,renderer,editor,rpc,export}/
+src/runtime/             banalRuntime executable
+src/editor-app/          banalEditor executable
+src/export-app/          banalExport executable
+tests/                   doctest suites, feature tests, and renderer goldens
+scripts/                 coverage tooling
+third_party/             vendored single-file libraries and pinned dependencies
+docs/                    design index, status map, glossary, decisions, and risks
+.github/workflows/       CI
 ```
 
 ## Style
 
-Hazel conventions (see `docs/14-CodeStyle.md`): PascalCase types/functions,
-`m_`/`s_` prefixes, camelCase locals, tabs, Allman braces, `Ref`/`Scope`.
-`.clang-format`, `.clang-tidy`, `.editorconfig` enforce it.
+Hazel-style conventions: PascalCase types/functions, `m_`/`s_` prefixes,
+camelCase locals, tabs, and Allman braces. `.clang-format`, `.clang-tidy`, and
+`.editorconfig` enforce the formatting rules.
