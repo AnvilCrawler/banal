@@ -904,7 +904,7 @@ std::shared_ptr<IResourceView> VulkanDevice::CreateView(const ResourceViewDesc& 
                              mipLast - desc.mipFirst, desc.arrayFirst, arrayLast - desc.arrayFirst};
     if (vkCreateImageView(m_device, &info, nullptr, &view) != VK_SUCCESS) return nullptr;
 
-    auto result = std::make_shared<VulkanResourceView>(desc.type, desc.resource, resource, view);
+    auto result = std::make_shared<VulkanResourceView>(desc, resource, view);
     m_views[NextId()] = result;
     return result;
 }
