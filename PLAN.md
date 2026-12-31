@@ -21,9 +21,14 @@ that must pass. Status is updated as work completes.
 ## Integrated validation (2026-12-31)
 
 - Null backend: full `ctest` **14/14**; doctest **140 cases / 1679 assertions**.
-- Vulkan/Lavapipe: full `ctest` **14/14**; renderer suite **9 cases / 191 assertions**.
-- Coverage: production line **84.70%**, function **84.38%**, branch **46.11%**;
-  gates **80% / 80% / 40%** pass.
+  Renderer suite: **7 cases / 97 assertions** (null backend).
+- Vulkan/Lavapipe: full `ctest` **14/14**; doctest **142 cases / 1679 assertions**.
+  Renderer suite: **9 cases / 97 assertions** (Vulkan backend).
+- Coverage: production line **6802/7988 = 85.15%**, function **1310/1551 = 84.46%**,
+  branch **7161/15539 = 46.08%**; gates **80% / 80% / 40%** pass.
+- Coverage runner note: it skips source paths containing `.worktrees`, so run the
+  report from a checkout whose path has no `.worktrees` segment (and set `GCOV`
+  when the toolchain's `gcov` is not already on `PATH`).
 - Runtime/editor separation: `banalRuntime` contains no `banal::editor` symbols.
 
 ## Milestones
@@ -178,7 +183,7 @@ integration:
 | 2026-12-31 | M8 | ✅ headless editor command surface — commands, bounded transaction history, selection, hierarchy/inspector/console view models, SceneEditor and PlayModeController. 27 cases / 216 checks. |
 | 2026-12-31 | M9 | ✅ complete default command set — all 110 specified default commands are registered and exercised by RPC/MCP/CLI tests. |
 | 2026-12-31 | M10 | ✅ Linux and headless macOS export — deterministic `.bpak`, manifest/run scripts, copied runtime, runtime smoke, and macOS `.app` layout checks. |
-| 2026-12-31 | M11 | ✅ full testing strategy — doctest v2.4.11, 14 ctest targets, FeatureTest, null/Vulkan goldens, coverage gates and GitHub Actions. Full validation: 140 cases / 1679 assertions null; 142 cases / 1773 assertions Vulkan. |
+| 2026-12-31 | M11 | ✅ full testing strategy — doctest v2.4.11, 14 ctest targets, FeatureTest, null/Vulkan goldens, coverage gates and GitHub Actions. Full validation: 140 cases / 1679 assertions null; 142 cases / 1679 assertions Vulkan. |
 | 2026-12-31 | M15–M17 | ✅ documentation deliverables recorded: `docs/OpenQuestions.md`, `docs/Glossary.md`, and `docs/DecisionsAndRationale.md`; `docs/INDEX.md` and roadmap statuses synchronized. |
 
 ## Development environment
@@ -195,5 +200,5 @@ integration:
 ## Push status
 
 `integrate/banal-validation` is the integration branch containing the validated
-M4, M8, M10 and M11 work plus the test/coverage fixes. It is pushed to
+M4, M8, M10 and M11 work plus the test/coverage fixes. It is ready for push to
 `origin/feat/m10-macos-rebased`; merge to `main` should follow after CI and review.
