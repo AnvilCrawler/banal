@@ -2,7 +2,11 @@
 build/
 build-*/
 build_*/
+.worktrees/
 dist/
+coverage-report/
+coverage.txt
+coverage-summary.json
 *.o
 *.obj
 *.a

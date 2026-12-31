@@ -2,50 +2,78 @@
 
 ## Overview
 
-The Banal engine is a C++20 library that provides a minimal, high-performance core engine for game logic. This document defines the unit, roundtrip, smoke, golden‑image testing strategy, coverage gates, CI contract, and future renderer milestone testing plan.
+This document defines the unit, roundtrip, smoke, and golden-image testing
+strategy, coverage gates, and CI contract for the Banal engine.
 
 ## Unit Tests
 
-* Focus on small, isolated functions and classes in `src/banal/core`.
-* Use the new `TestKit.hpp` harness for fail‑fast, timing, and test listing.
-* Compile with `-Wall -Wextra -Werror -std=c++20`.
-* Measure line/branch coverage with `gcov/lcov`.
+* Focus on small, isolated behaviors in `src/banal/core` and each subsystem.
+* Tests use doctest v2.4.11. The engine's stable `BS_TEST_CASE`, `BS_CHECK`, and
+  `BS_CHECK_EQ` vocabulary is defined in `tests/test_harness.hpp` as a thin shim
+  over doctest, so existing test bodies remain readable and portable.
+* Each subsystem is built as its own ctest executable. Add new test files under
+  `tests/` and link them to the relevant target in `tests/CMakeLists.txt`.
+* The default validation configuration is the null renderer backend:
+  `-DBS_RENDERER_VULKAN=OFF`. Vulkan validation uses `-DBS_RENDERER_VULKAN=ON`
+  and a CPU Lavapipe or GPU device.
 
-## Round‑Trip Tests
+## Round-Trip Tests
 
-* Verify that data structures can be serialized to a binary format and deserialized back to the same state.
-* Use the `tests/harness` harness to run each round‑trip test case and record timing.
+* Verify that scenes, prefabs, assets, packages, and reflected components
+  serialize and deserialize without losing state.
+* Round-trip tests must assert byte-stable re-serialization where the format is
+  specified to be deterministic.
 
 ## Smoke Tests
 
-* `runtime_smoke` launches the binary `./build/bin/banalRuntime` and checks basic functionality.
-* Add a new smoke test that validates the command‑line interface and help output.
+* `runtime_smoke` launches the built `banalRuntime` executable and checks that
+  the packaged application loop starts and exits cleanly.
+* `export_runtime_smoke` validates the export artifact against the copied runtime.
+* The CI job also verifies that `banalRuntime` contains no `banal::editor`
+  symbols, preserving the runtime/editor separation.
 
-## Golden‑Image Strategy (Future Renderer M6+)
+## Golden-Image Strategy (Future Renderer Work)
 
-* For each renderer milestone, capture a reference screenshot of the default scene.
-* Store golden images in `docs/goldens/`.
-* Compare screenshots with `compare_images.py` that uses pixel‑wise diff and tolerates minor anti‑aliasing variations.
-* Flag regression if pixel difference exceeds 0.01%.
+* For each renderer milestone, capture a reference screenshot from the default
+  test scene.
+* Store accepted goldens under `docs/goldens/`.
+* Compare screenshots with a pixel-wise diff and a small documented tolerance for
+  anti-aliasing or platform sampling differences.
+* Renderer tests should fail on an unexplained golden-image diff.
 
 ## Coverage Gates
 
-* **Core coverage target:** ≥ 85 % (line coverage) on `src/banal/core`.
-* **Gate value:** 84.9 % – set slightly below the measured value.
-* The `scripts/coverage.sh` script fails the CI job if coverage drops below this gate.
+* The coverage build uses `-DBS_ENABLE_COVERAGE=ON`, which adds gcov
+  instrumentation to C++ sources.
+* `scripts/coverage.sh` configures `build-cov`, builds and runs the null-backend
+  test suite, and generates a gcovr text, HTML, and JSON summary report.
+* The gate is core line coverage on `src/banal/core`, with a minimum of 85%.
+  Override it with `BANAL_COVERAGE_MIN` when evaluating a new target.
+* `gcovr` must be available on `PATH`. If the compiler is not the default
+  `g++`, set `GCOV_EXECUTABLE` to the matching `gcov` executable.
+
+Example:
+
+```sh
+BANAL_COVERAGE_MIN=85 GCOV_EXECUTABLE=gcov ./scripts/coverage.sh
+```
 
 ## CI Contract
 
-* GitHub Actions workflow in `.github/workflows/ci.yml`.
+* GitHub Actions workflow: `.github/workflows/ci.yml`.
 * Jobs:
-  * `build` – compile and run tests.
-  * `coverage` – build with `--coverage`, run tests, publish artifact, and gate.
-  * `ubsan` – compile with `-fsanitize=undefined` and run tests.
-* All jobs run on `ubuntu‑latest`.
-* No external dependencies beyond `g++`, `cmake`, and `lcov`.
+  * `build-test` - null-backend build, full `ctest`, renderer suite, and runtime
+    symbol isolation.
+  * `coverage` - coverage build, full `ctest`, gcovr reports, and the 85% core
+    line-coverage gate.
+* The null backend and coverage jobs run on `ubuntu-latest`.
+* Vulkan/Lavapipe validation is available locally or on a self-hosted runner
+  with the Vulkan SDK and `-DBS_RENDERER_VULKAN=ON`.
 
 ## Extending Tests
 
-* New tests should be placed under `tests/` and added to `tests/CMakeLists.txt`.
-* Use the `TestKit.hpp` harness for new unit tests.
-* Golden‑image tests for renderer milestones will be added under `tests/goldens/`.
+* New tests belong under `tests/` and must be registered in the matching ctest
+  target in `tests/CMakeLists.txt`.
+* Prefer a separate test executable for subsystems with heavy dependencies so a
+  failure remains easy to identify in CI.
+* Keep golden-image tests under `tests/goldens/` when they are added.

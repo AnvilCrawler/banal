@@ -42,6 +42,12 @@ include(ThirdParty)   # FetchContent helpers + vendored single-file headers
 # Libraries and executables. The runtime never links editor code (editor is a
 # standalone executable; stripping is verified by a CI symbol check).
 # ---------------------------------------------------------------------------
+option(BS_ENABLE_COVERAGE "Instrument C++ sources with gcov coverage flags" OFF)
+if(BS_ENABLE_COVERAGE)
+  add_compile_options($<$<COMPILE_LANGUAGE:CXX>:--coverage>)
+  add_link_options(--coverage)
+endif()
+
 add_subdirectory(src/banal/core)
 add_subdirectory(src/banal/asset)
 add_subdirectory(src/banal/ecs)      # spec 05 — ECS + scene (EnTT behind Scene)
