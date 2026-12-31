@@ -367,7 +367,8 @@ BS_TEST_CASE(VulkanShaderPipelineTriangleGolden) {
     pd.fragmentShader = &fs;
     pd.renderTargetFormat = Format::RGBA8_UNORM;
     gt.mesh.pipeline = dev->CreateGraphicsPipeline(pd);
-    if (gt.mesh.pipeline == nullptr) return;  // pipeline creation not functional in this environment
+    BS_CHECK(gt.mesh.pipeline != nullptr);
+    if (gt.mesh.pipeline == nullptr) return;
 
     DrawCommand d;
     d.mesh = &gt.mesh;
@@ -403,5 +404,51 @@ BS_TEST_CASE(VulkanShaderPipelineTriangleGolden) {
     BS_CHECK_EQ(fb[off + 1], eg);
     BS_CHECK_EQ(fb[off + 2], eb);
     BS_CHECK_EQ(fb[off + 3], ea);
+
+    // Full-frame comparison against the Null CPU rasterizer catches coordinate
+    // or interpolation differences a single centre sample cannot.
+    GoldenTriangle cpuGt;
+    auto cpuDev = CreateNullDevice();
+    auto [cpuRes, cpuRtv] = MakeRenderTarget(cpuDev, w, h, Format::RGBA8_UNORM,
+                                             {0.0f, 0.0f, 0.0f, 1.0f});
+    BS_CHECK(cpuRes != nullptr);
+    BS_CHECK(cpuRtv != nullptr);
+    cpuGt.mesh.vertexBuffer = cpuDev->CreateBuffer(cpuGt.mesh.vertices.data(),
+                                                   cpuGt.mesh.vertices.size() * sizeof(Vertex));
+    BS_CHECK(cpuGt.mesh.vertexBuffer != nullptr);
+    PipelineDesc cpuPd;
+    cpuPd.renderTargetFormat = Format::RGBA8_UNORM;
+    cpuGt.mesh.pipeline = cpuDev->CreateGraphicsPipeline(cpuPd);
+    BS_CHECK(cpuGt.mesh.pipeline != nullptr);
+
+    DrawCommand cd;
+    cd.mesh = &cpuGt.mesh;
+    cd.material = &cpuGt.material;
+    cd.vertexCount = cpuGt.mesh.VertexCount();
+    cd.indexed = false;
+
+    Pass cpuPass;
+    cpuPass.name = "golden_cpu";
+    cpuPass.clearColor = {0.0f, 0.0f, 0.0f, 1.0f};
+    cpuPass.renderTargets.push_back(cpuRtv.get());
+    cpuPass.AddDraw(cd);
+
+    PassList cpuList;
+    cpuList.Add(cpuPass);
+
+    Renderer cpuRenderer(cpuDev, cfg);
+    cpuRenderer.Render(cpuList);
+    BS_CHECK_EQ(cpuRenderer.GetDrawCalls(), 1u);
+
+    const auto& cpuFb = cpuRenderer.GetFramebuffer();
+    BS_CHECK_EQ(cpuFb.size(), fb.size());
+    if (cpuFb.size() == fb.size()) {
+        u32 maxDiff = 0;
+        for (u64 i = 0; i < fb.size(); ++i) {
+            const int v = fb[i] > cpuFb[i] ? fb[i] - cpuFb[i] : cpuFb[i] - fb[i];
+            if (static_cast<u32>(v) > maxDiff) maxDiff = static_cast<u32>(v);
+        }
+        BS_CHECK(maxDiff <= 8);
+    }
 }
 #endif

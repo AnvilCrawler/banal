@@ -24,6 +24,7 @@
 #include <cstring>
 #include <csignal>
 #include <csetjmp>
+#include <iostream>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -1097,7 +1098,7 @@ std::shared_ptr<IPipeline> VulkanDevice::CreateGraphicsPipeline(const PipelineDe
         return nullptr;
     }
 
-    VkPipelineShaderStageCreateInfo stages[2];
+    VkPipelineShaderStageCreateInfo stages[2]{};
     stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
     stages[0].module = vsModule;
@@ -1129,6 +1130,9 @@ std::shared_ptr<IPipeline> VulkanDevice::CreateGraphicsPipeline(const PipelineDe
     VkPipeline pipe = VK_NULL_HANDLE;
     VkResult pr = VK_ERROR_INITIALIZATION_FAILED;
     if (!VkCallGuarded([&] { pr = vkCreateGraphicsPipelines(dev, VK_NULL_HANDLE, 1, &gp, nullptr, &pipe); })) {
+
+
+
         // Driver segfaulted inside pipeline creation; leak the layout/modules
         // because its internal state is no longer trustworthy.
         return nullptr;
