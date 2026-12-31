@@ -27,3 +27,7 @@ Thumbs.db
 
 # Vendored single-file headers are tracked on purpose (see third_party/).
 # Do NOT ignore third_party/.
+
+# Python cache
+__pycache__/
+*.pyc
