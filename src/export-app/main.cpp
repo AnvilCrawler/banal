@@ -2,6 +2,8 @@
 //
 //   banalExport --project DIR --out DIR [--game NAME] [--runtime PATH]
 //               [--engine-version VERSION] [--no-runtime] [--no-smoke]
+//               [--macos] [--moltenvk PATH] [--moltenvk-required]
+//               [--runtime-resources PATH]
 #include <banal/export/Export.hpp>
 
 #include <iostream>
@@ -19,7 +21,11 @@ void Usage() {
         "  --runtime PATH          runtime executable to copy (default: auto-detect)\n"
         "  --no-runtime            do not copy a runtime executable\n"
         "  --engine-version VER    engine version recorded in manifest (default: 0.0.1)\n"
-        "  --no-smoke              do not launch the copied runtime as a smoke test\n";
+        "  --no-smoke              do not launch the copied runtime as a smoke test\n"
+        "  --macos                 produce a macOS .app bundle instead of the flat layout\n"
+        "  --moltenvk PATH         MoltenVK.framework to bundle under Frameworks/\n"
+        "  --moltenvk-required     fail if --moltenvk is not a valid framework\n"
+        "  --runtime-resources DIR runtime resources copied to Resources/runtime/\n";
 }
 
 std::string NextValue(int argc, char** argv, int& i, const char* flag) {
@@ -44,6 +50,10 @@ int main(int argc, char** argv) {
         else if (arg == "--engine-version") options.engineVersion = NextValue(argc, argv, i, "--engine-version");
         else if (arg == "--no-runtime") copyRuntime = false;
         else if (arg == "--no-smoke") options.runSmokeTest = false;
+        else if (arg == "--macos") options.platform = Platform::MacOS;
+        else if (arg == "--moltenvk-required") options.moltenvkRequired = true;
+        else if (arg == "--moltenvk") options.moltenvkFrameworkPath = NextValue(argc, argv, i, "--moltenvk");
+        else if (arg == "--runtime-resources") options.runtimeResourcesPath = NextValue(argc, argv, i, "--runtime-resources");
         else if (arg == "-h" || arg == "--help") { Usage(); return 0; }
         else {
             std::cerr << "error: unknown argument: " << arg << "\n";
@@ -56,6 +66,19 @@ int main(int argc, char** argv) {
         std::cerr << "error: --project and --out are required\n";
         Usage();
         return 2;
+    }
+
+    if (!copyRuntime) {
+        options.runtimePath.clear();
+        options.requireRuntime = false;
+        options.runSmokeTest = false;
+    }
+
+    // macOS bundles target macOS, so they are not smoke-tested on Linux (the
+    // packaged runtime is a Mach-O we cannot launch here). The bundle layout is
+    // still fully produced and verified.
+    if (options.platform == Platform::MacOS) {
+        options.runSmokeTest = false;
     }
 
     if (options.runtimePath.empty() && copyRuntime) {

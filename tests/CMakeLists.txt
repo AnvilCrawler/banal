@@ -133,3 +133,18 @@ add_test(NAME export_runtime_smoke
          COMMAND $<TARGET_FILE:banalRuntime> --pak
                  "${CMAKE_CURRENT_BINARY_DIR}/banal_export_project/out-a/ExportGame/Assets/ExportGame.bpak")
 set_tests_properties(export_runtime_smoke PROPERTIES DEPENDS export)
+
+# macOS .app bundle packaging (spec 11, M10): deterministic bundle layout,
+# Info.plist, PkgInfo, executable/launcher/.bpak/runtime resources placement and
+# MoltenVK framework bundling. Produced and verified headlessly on Linux — no
+# Mach-O validation and no macOS runtime launch.
+add_executable(banal_export_macos_tests
+    test_main.cpp
+    test_export_macos.cpp
+)
+target_include_directories(banal_export_macos_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(banal_export_macos_tests PRIVATE banalcore banalecs banalasset banal_export)
+target_compile_definitions(banal_export_macos_tests PRIVATE
+    BANAL_EXPORT_MACOS_TEST_DIR="${CMAKE_CURRENT_BINARY_DIR}/banal_export_macos_test")
+
+add_test(NAME export_macos COMMAND banal_export_macos_tests)
