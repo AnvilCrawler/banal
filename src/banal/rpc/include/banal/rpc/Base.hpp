@@ -32,6 +32,8 @@ enum class Category {
     Log,
     Test,
     Export,
+    Physics,
+    Audio,
     Count,
 };
 

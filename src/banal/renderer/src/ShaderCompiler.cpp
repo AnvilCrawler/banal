@@ -1,0 +1,171 @@
+// banal/rhi/ShaderCompiler.cpp — GLSL -> SPIR-V via glslangValidator / glslc.
+#include <banal/renderer/ShaderCompiler.hpp>
+#include <banal/renderer/RendererContent.hpp>
+
+#include <banal/core/Asserts.hpp>
+
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <sstream>
+#include <string>
+#include <unistd.h>
+
+namespace banal::rhi {
+namespace {
+
+// Stage -> GLSL source-file extension and glslangValidator `-S` argument.
+const char* StageExtension(Shader::Stage stage) {
+    switch (stage) {
+        case Shader::Stage::Vertex:   return ".vert";
+        case Shader::Stage::Fragment: return ".frag";
+        case Shader::Stage::Compute:  return ".comp";
+    }
+    return ".glsl";
+}
+
+const char* StageArg(Shader::Stage stage) {
+    switch (stage) {
+        case Shader::Stage::Vertex:   return "vertex";
+        case Shader::Stage::Fragment: return "fragment";
+        case Shader::Stage::Compute:  return "compute";
+    }
+    return "fragment";
+}
+
+// Run a shell command, capturing combined stdout+stderr and the exit code.
+bool RunCapture(const std::string& cmd, std::string* outLog) {
+    // Redirect stderr into stdout so compiler diagnostics are captured.
+    std::string wrapped = cmd + " 2>&1";
+    FILE* pipe = popen(wrapped.c_str(), "r");
+    if (pipe == nullptr) return false;
+    char buffer[512];
+    std::ostringstream ss;
+    size_t n;
+    while ((n = fread(buffer, 1, sizeof(buffer), pipe)) > 0) {
+        ss.write(buffer, static_cast<std::streamsize>(n));
+    }
+    int status = pclose(pipe);
+    if (outLog) *outLog = ss.str();
+    // pclose returns the exit status; a zero exit code means success.
+    return status == 0;
+}
+
+std::string TempPath(const std::string& suffix) {
+    static unsigned counter = 0;
+    ++counter;
+    return std::string("/tmp/banal_shader_") + std::to_string(::getpid()) + "_"
+         + std::to_string(counter) + suffix;
+}
+
+// Compile with glslangValidator: -V (SPIR-V) -S <stage> -o <out> <in>.
+bool CompileWithGlslang(const std::string& inGlsl, const std::string& outSpv,
+                        Shader::Stage stage, std::string* outLog) {
+    std::string cmd = "glslangValidator -V -S " + std::string(StageArg(stage))
+                    + " -o \"" + outSpv + "\" \"" + inGlsl + "\"";
+    return RunCapture(cmd, outLog);
+}
+
+// Compile with glslc (AMD shader compiler): infer stage from extension.
+bool CompileWithGlslc(const std::string& inGlsl, const std::string& outSpv,
+                      std::string* outLog) {
+    std::string cmd = "glslc --target-env=vulkan1.0 -o \"" + outSpv + "\" \"" + inGlsl + "\"";
+    return RunCapture(cmd, outLog);
+}
+
+bool ReadBinary(const std::string& path, std::vector<u32>* words) {
+    std::ifstream f(path, std::ios::binary | std::ios::ate);
+    if (!f.is_open()) return false;
+    std::streamsize size = f.tellg();
+    f.seekg(0, std::ios::beg);
+    words->resize(static_cast<std::size_t>(size) / 4u);
+    if (!words->empty()) {
+        f.read(reinterpret_cast<char*>(words->data()), size);
+    }
+    return static_cast<std::size_t>(f.gcount()) == words->size() * 4u;
+}
+
+} // namespace
+
+const char* DetectSPIRVCompiler() {
+    // Prefer an SDK-provided compiler, then anything on PATH.
+    const char* sdk = std::getenv("VULKAN_SDK");
+    if (sdk != nullptr) {
+        std::string cmd = std::string("\"") + sdk + "/bin/glslangValidator\" --version";
+        std::string log;
+        if (RunCapture(cmd, &log)) return "glslangValidator";
+    }
+    std::string log;
+    if (RunCapture("glslc --help", &log)) return "glslc";
+    if (RunCapture("glslangValidator --version", &log)) return "glslangValidator";
+    return nullptr;
+}
+
+std::optional<CompiledShader> CompileGLSLToSPIRV(Shader::Stage stage, const std::string& name,
+                                                 const std::string& glslSource, std::string* outError) {
+    const char* exe = DetectSPIRVCompiler();
+    if (exe == nullptr) {
+        if (outError) *outError = "no SPIR-V compiler found (looked for glslc / glslangValidator "
+                                  "under $VULKAN_SDK/bin and on $PATH)";
+        return std::nullopt;
+    }
+
+    const std::string inGlsl = TempPath(std::string(".") + StageExtension(stage));
+    const std::string outSpv = TempPath(".spv");
+    {
+        std::ofstream f(inGlsl, std::ios::binary);
+        if (!f.is_open()) {
+            if (outError) *outError = "cannot write temporary GLSL source";
+            return std::nullopt;
+        }
+        f.write(glslSource.data(), static_cast<std::streamsize>(glslSource.size()));
+    }
+
+    std::string log;
+    const bool ok = (exe[0] == 'g' && exe[1] == 'l' && exe[2] == 's')
+                        ? CompileWithGlslc(inGlsl, outSpv, &log)
+                        : CompileWithGlslang(inGlsl, outSpv, stage, &log);
+
+    std::vector<u32> words;
+    if (!ok || !ReadBinary(outSpv, &words)) {
+        if (outError) {
+            *outError = std::string("shader compile failed (") + exe + "): " + log;
+            if (log.empty()) *outError += " (no output)";
+        }
+        std::remove(inGlsl.c_str());
+        std::remove(outSpv.c_str());
+        return std::nullopt;
+    }
+
+    std::remove(inGlsl.c_str());
+    std::remove(outSpv.c_str());
+
+    if (words.empty() || (words[0] != 0x07230203u)) {  // SPIR-V magic number
+        if (outError) *outError = "compiled module is not valid SPIR-V (bad magic)";
+        return std::nullopt;
+    }
+
+    CompiledShader cs;
+    cs.name = name;
+    cs.stage = stage;
+    cs.spirv = std::move(words);
+    cs.source = glslSource;
+    return cs;
+}
+
+bool Shader::Compile(std::string* outError) {
+    if (source.empty()) {
+        if (outError) *outError = "shader '" + name + "' has no GLSL source";
+        return false;
+    }
+    std::optional<CompiledShader> cs =
+        CompileGLSLToSPIRV(stage, name, source, outError);
+    if (!cs) {
+        spirv.clear();
+        return false;
+    }
+    spirv = cs->spirv;
+    return true;
+}
+
+} // namespace banal::rhi

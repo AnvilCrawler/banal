@@ -26,6 +26,17 @@ public:
     virtual u64 GetDataSize() const = 0;
 };
 
+// A vertex/index/constant buffer handle. The backend owns the GPU memory; the
+// renderer streams CPU data in at creation and keeps the handle. This is the
+// NVRHI-style buffer abstraction used for vertex/index/push data.
+class IBuffer {
+public:
+    virtual ~IBuffer() = default;
+    virtual u32 GetId() const = 0;
+    virtual const void* GetData() const = 0;
+    virtual u64 GetSize() const = 0;
+};
+
 class IResourceView {
 public:
     virtual ~IResourceView() = default;

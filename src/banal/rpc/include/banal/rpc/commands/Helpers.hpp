@@ -135,4 +135,18 @@ inline banal::ecs::ComponentRegistry& Components() {
     return banal::ecs::ComponentRegistry::Get();
 }
 
+// Wrap a command body so validation errors (thrown by the Require* helpers
+// above) and subsystem errors (asset IO, missing files, ...) come back as
+// normal Fail results instead of propagating out of the registry. The RPC
+// layer still maps throws to InvalidParams for the older groups; the newer
+// families use this so every failure is a plain ok=false result.
+template<typename TFunc>
+CommandResult Guard(TFunc&& body) {
+    try {
+        return body();
+    } catch (const std::exception& e) {
+        return CommandResult::Fail(e.what());
+    }
+}
+
 } // namespace banal::rpc::cmd

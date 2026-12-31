@@ -11,6 +11,15 @@ void RegisterDefaultCommands(CommandRegistry& registry) {
     RegisterPlayCommands(registry);
     RegisterLogCommands(registry);
     RegisterTestCommands(registry);
+    RegisterProjectCommands(registry);
+    RegisterAssetCommands(registry);
+    RegisterPrefabCommands(registry);
+    RegisterScriptCommands(registry);
+    RegisterPhysicsCommands(registry);
+    RegisterAudioCommands(registry);
+    RegisterInputCommands(registry);
+    RegisterScreenshotCommands(registry);
+    RegisterExportCommands(registry);
 }
 
 } // namespace banal::rpc

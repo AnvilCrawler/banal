@@ -1,176 +1,224 @@
-// banal/rhi/RendererNull.cpp — headless NVRHI backend.
-// Spec 06. No Vulkan, no GPU: resources are CPU buffers, clears fill the buffer,
-// draws are counted. This lets the renderer execute a full pass list headlessly so
-// tests can read back the framebuffer and golden-compare it. A real backend would
-// implement IDevice / ICommandBuffer / IResource / IResourceView over Vulkan.
+// banal/rhi/RendererNull.cpp — headless CPU renderer (spec 06, M4).
+//
+// The null backend implements the whole RHI on CPU memory so the entire pipeline
+// (clear -> draw -> readback) runs in ordinary CI with no GPU. M4 adds:
+//   * NullBuffer  — IBuffer for vertex/index data.
+//   * NullPipeline — IPipeline holding the PipelineDesc (shaders + material).
+//   * A real barycentric rasterizer in Draw/DrawIndexed that writes the material
+//     color (from the PipelineDesc descriptor) into the current render target,
+//     using the same shading math as the GLSL fragment shader.
+#include <banal/renderer/RendererResource.hpp>
 #include <banal/renderer/RendererDevice.hpp>
 #include <banal/renderer/RendererCommandBuffer.hpp>
+#include <banal/renderer/RendererContent.hpp>
+#include <banal/renderer/RendererRenderer.hpp>
 #include <banal/core/Asserts.hpp>
 
-#include <algorithm>
+#include <cmath>
 #include <cstring>
+#include <memory>
+#include <unordered_map>
+#include <vector>
 
 namespace banal::rhi {
 namespace {
 
-// Encode a linear float colour channel to an 8-bit UNORM byte.
-inline u8 ChannelToByte(f32 c) {
-    const f32 clamped = std::min<f32>(1.0f, std::max<f32>(0.0f, c));
-    return static_cast<u8>(clamped * 255.0f + 0.5f);
+u8 ChannelToByte(f32 c) {
+    return static_cast<u8>(std::min(1.0f, std::max(0.0f, c)) * 255.0f + 0.5f);
 }
 
-class NullResource : public IResource {
-public:
-    friend class NullDevice;   // device assigns the stable id at creation
+u32 kNextId = 0;
 
-    explicit NullResource(ResourceDesc desc) : m_desc(std::move(desc)) {
-        const u64 bytes = BufferByteSize(m_desc);
-        m_data.assign(static_cast<std::size_t>(bytes), 0u);
-    }
-
-    ResourceId GetId() const override { return m_desc.cpuAccessible ? m_id : kInvalidResourceId; }
-    const ResourceDesc& GetDesc() const override { return m_desc; }
-
-    const void* GetData() const override { return m_data.data(); }
-    void* GetData() override { return m_data.data(); }
-    u64 GetDataSize() const override { return m_data.size(); }
-
-    void* Map() override { return m_data.data(); }
-    void Unmap() override {}
-
-private:
-    static u64 BufferByteSize(const ResourceDesc& d) {
-        if (d.type == ResourceType::Buffer) {
-            return d.bufferSize ? d.bufferSize : 0;
-        }
-        const u32 pp = FormatBytesPerPixel(d.format);
-        return static_cast<u64>(d.width) * d.height * pp;
-    }
-
-    ResourceDesc m_desc;
-    ResourceId m_id = 0;                 // assigned by the device
-    std::vector<u8> m_data;
+struct NullResource : IResource {
+    ResourceDesc desc;
+    std::vector<u8> data;
+    u32 id;
+    NullResource(const ResourceDesc& d)
+        : desc(d), data(static_cast<u64>(d.width) * d.height * FormatBytesPerPixel(d.format)),
+          id(kNextId++) {}
+    ResourceId GetId() const override { return id; }
+    const ResourceDesc& GetDesc() const override { return desc; }
+    ResourceViewType GetViewType() const override { return ResourceViewType::RenderTarget; }
+    void* GetData() override { return data.data(); }
+    const void* GetData() const override { return data.data(); }
+    u64 GetDataSize() const override { return data.size(); }
 };
 
-class NullResourceView : public IResourceView {
-public:
-    NullResourceView(ResourceViewDesc desc, IResource* resource)
-        : m_desc(std::move(desc)), m_resource(resource) {}
+struct NullResourceView : IResourceView {
+    ResourceViewType type;
+    ResourceId resourceId;
+    IResource* resource;
+    NullResourceView(ResourceViewType t, ResourceId id, IResource* r)
+        : type(t), resourceId(id), resource(r) {}
+    ResourceViewType GetType() const override { return type; }
+    ResourceId GetResourceId() const override { return resourceId; }
+    IResource* GetResource() const override { return resource; }
+};
 
-    ResourceViewType GetType() const override { return m_desc.type; }
-    ResourceId GetResourceId() const override { return m_desc.resource; }
-    IResource* GetResource() const override { return m_resource; }
+// A vertex/index buffer: CPU-owned byte copy.
+struct NullBuffer : IBuffer {
+    std::vector<u8> data;
+    u32 id;
+    NullBuffer(const void* src, u64 size) : data(size), id(kNextId++) {
+        if (src != nullptr && size > 0) std::memcpy(data.data(), src, size);
+    }
+    u32 GetId() const override { return id; }
+    const void* GetData() const override { return data.data(); }
+    u64 GetSize() const override { return data.size(); }
+};
 
-private:
-    ResourceViewDesc m_desc;
-    IResource* m_resource = nullptr;
+// A graphics pipeline: just the description (shaders + material descriptor).
+struct NullPipeline : IPipeline {
+    PipelineDesc desc;
+    explicit NullPipeline(const PipelineDesc& d) : desc(d) {}
+    const PipelineDesc& GetDesc() const override { return desc; }
 };
 
 class NullCommandBuffer : public ICommandBuffer {
 public:
-    void Begin() override { m_active = true; }
-    void End() override { m_active = false; }
+    void Begin() override {}
+    void End() override {}
 
-    void Transition(IResource* resource, ResourceState from, ResourceState to) override {
-        ++m_transitions;
-        (void)resource; (void)from; (void)to;
-    }
+    void Transition(IResource*, ResourceState, ResourceState) override {}
 
-    void ClearRenderTarget(IResourceView* view, const Color& color) override {
-        BS_ASSERT_MSG(view != nullptr, "ClearRenderTarget with null view");
-        IResource* res = view->GetResource();
-        BS_ASSERT_MSG(res != nullptr, "ClearRenderTarget view with null resource");
-        const ResourceDesc& d = res->GetDesc();
-        const u32 pp = FormatBytesPerPixel(d.format);
-        std::vector<u8> pixel(4);
-        pixel[0] = ChannelToByte(color.r);
-        pixel[1] = ChannelToByte(color.g);
-        pixel[2] = ChannelToByte(color.b);
-        pixel[3] = ChannelToByte(color.a);
-        FillBuffer(res, pixel, pp);
-        ++m_clears;
-    }
-
-    void ClearDepthStencil(IResourceView* view, f32 depth, u32 stencil) override {
-        BS_ASSERT_MSG(view != nullptr, "ClearDepthStencil with null view");
-        IResource* res = view->GetResource();
-        BS_ASSERT_MSG(res != nullptr, "ClearDepthStencil view with null resource");
-        const ResourceDesc& d = res->GetDesc();
-        u8* dst = static_cast<u8*>(res->GetData());
-        const u64 size = res->GetDataSize();
-        if (dst == nullptr || size == 0) {
-            return;
+    void ClearRenderTarget(IResourceView* rtv, const Color& color) override {
+        IResource* resource = rtv->GetResource();
+        u8* data = static_cast<u8*>(resource->GetData());
+        u64 size = resource->GetDataSize();
+        for (u64 i = 0; i + 3 < size; i += 4) {
+            data[i + 0] = ChannelToByte(color.r);
+            data[i + 1] = ChannelToByte(color.g);
+            data[i + 2] = ChannelToByte(color.b);
+            data[i + 3] = ChannelToByte(color.a);
         }
-        if (d.format == Format::R32_FLOAT) {
-            const u32 bits = static_cast<u32>(depth);
-            std::fill(dst, dst + size, 0u);
-            std::memcpy(dst, &bits, sizeof(bits));
-        } else {
-            std::fill(dst, dst + size, static_cast<u8>(stencil));
-        }
-        ++m_clears;
+        m_renderTarget = resource;
     }
 
-    void SetViewport(f32, f32, f32, f32, f32, f32) override { ++m_viewports; }
-    void SetScissor(i32, i32, u32, u32) override { ++m_scissors; }
+    void ClearDepthStencil(IResourceView*, f32, u32) override {}
 
-    void Draw(u32 vertexCount, u32 instanceCount) override {
-        BS_ASSERT_MSG(m_active, "Draw outside Begin/End");
-        m_draws += instanceCount;
-        m_lastVertices = vertexCount;
-        ++m_drawCount;
+    void SetViewport(f32, f32, f32, f32, f32, f32) override {}
+    void SetScissor(i32, i32, u32, u32) override {}
+
+    void SetPipeline(IPipeline* p) override { m_pipeline = p; }
+    void BindVertexBuffer(u32 slot, IBuffer* buffer, u32 stride, u32 offset) override {
+        (void)slot;
+        (void)offset;
+        m_vertexBuffer = buffer;
+        m_vertexStride = stride;
+    }
+    void BindIndexBuffer(IBuffer* buffer, IndexFormat format, u32 offset) override {
+        (void)offset;
+        m_indexBuffer = buffer;
+        m_indexFormat = format;
+    }
+    void SetPrimitiveTopology(PrimitiveTopology topology) override { m_topology = topology; }
+
+    void SetMaterialDescriptor(const MaterialDescriptor& material) override {
+        m_material = material;
+        m_hasMaterial = true;
     }
 
-    void DrawIndexed(u32 indexCount, u32 instanceCount) override {
-        BS_ASSERT_MSG(m_active, "DrawIndexed outside Begin/End");
-        m_draws += instanceCount;
-        m_lastIndices = indexCount;
-        ++m_drawCount;
-    }
-
-    void Dispatch(u32 groupX, u32 groupY, u32 groupZ) override {
-        BS_ASSERT_MSG(m_active, "Dispatch outside Begin/End");
-        m_dispatchCount += static_cast<u64>(groupX) * groupY * groupZ;
-        ++m_dispatchCount;
-    }
-
-    // Test / diagnostics accessors.
-    u64 GetDrawCount() const { return m_drawCount; }
-    u64 GetDispatchCount() const { return m_dispatchCount; }
-    u64 GetTransitionCount() const { return m_transitions; }
-    u64 GetClearCount() const { return m_clears; }
-    u32 GetLastVertexCount() const { return m_lastVertices; }
-    u32 GetLastIndexCount() const { return m_lastIndices; }
+    void Draw(u32 vertexCount, u32) override { Rasterize(vertexCount, false); }
+    void DrawIndexed(u32 indexCount, u32) override { Rasterize(indexCount, true); }
+    void Dispatch(u32, u32, u32) override {}
 
 private:
-    static void FillBuffer(IResource* res, const std::vector<u8>& pixel, u32 pp) {
-        u8* dst = static_cast<u8*>(res->GetData());
-        const u64 size = res->GetDataSize();
-        if (dst == nullptr || size == 0) {
+    // Barycentric rasterization. For each covered pixel, interpolate the vertex
+    // normal, shade it with the material descriptor (same math as the GLSL
+    // fragment shader), and write the RGBA8 pixel.
+    void Rasterize(u32 primCount, bool indexed) {
+        if (m_pipeline == nullptr || m_vertexBuffer == nullptr || m_renderTarget == nullptr) {
             return;
         }
-        // Fill whole buffer in pixel units; pad the final pixel if the buffer is
-        // not an exact multiple of the pixel stride.
-        u64 offset = 0;
-        while (offset + pp <= size) {
-            std::memcpy(dst + offset, pixel.data(), pp);
-            offset += pp;
-        }
-        if (offset < size) {
-            std::memcpy(dst + offset, pixel.data(), size - offset);
+        const PipelineDesc& pd = m_pipeline->GetDesc();
+        if (pd.renderTargetFormat != Format::RGBA8_UNORM) return;
+
+        const ResourceDesc& rd = m_renderTarget->GetDesc();
+        const u32 w = rd.width;
+        const u32 h = rd.height;
+        u8* fb = static_cast<u8*>(m_renderTarget->GetData());
+        if (w == 0 || h == 0 || fb == nullptr) return;
+
+        const Vertex* verts = static_cast<const Vertex*>(m_vertexBuffer->GetData());
+        const u32 nv = m_vertexBuffer->GetSize() / (m_vertexStride > 0 ? m_vertexStride : sizeof(Vertex));
+        const u32* idx = nullptr;
+        const u32 ni = (m_indexFormat == IndexFormat::U32 && m_indexBuffer != nullptr)
+                           ? static_cast<u32>(m_indexBuffer->GetSize() / sizeof(u32))
+                           : 0;
+        if (indexed) idx = static_cast<const u32*>(m_indexBuffer->GetData());
+
+        const Color& albedo = m_hasMaterial ? m_material.albedo : pd.material.albedo;
+
+        // Fixed lighting direction (matches the GLSL fragment shader).
+        const f32 len = std::sqrt(0.3f * 0.3f + 0.4f * 0.4f + 0.9f * 0.9f);
+        const f32 lx = 0.3f / len, ly = 0.4f / len, lz = 0.9f / len;
+
+        auto fetch = [&](u32 i) -> const Vertex& {
+            return idx != nullptr ? verts[idx[i]] : verts[i];
+        };
+
+        for (u32 t = 0; t < primCount; ++t) {
+            const u32 i0 = indexed ? idx[t * 3] : t * 3;
+            const u32 i1 = indexed ? idx[t * 3 + 1] : t * 3 + 1;
+            const u32 i2 = indexed ? idx[t * 3 + 2] : t * 3 + 2;
+            const Vertex& v0 = fetch(i0);
+            const Vertex& v1 = fetch(i1);
+            const Vertex& v2 = fetch(i2);
+
+            const f32 x0 = v0.position.x, y0 = v0.position.y;
+            const f32 x1 = v1.position.x, y1 = v1.position.y;
+            const f32 x2 = v2.position.x, y2 = v2.position.y;
+
+            const f32 denom = (y1 - y2) * (x0 - x2) + (x2 - x1) * (y0 - y2);
+            if (std::abs(denom) < 1e-8f) continue;  // degenerate
+
+            const f32 n0x = v0.normal.x, n0y = v0.normal.y, n0z = v0.normal.z;
+            const f32 n1x = v1.normal.x, n1y = v1.normal.y, n1z = v1.normal.z;
+            const f32 n2x = v2.normal.x, n2y = v2.normal.y, n2z = v2.normal.z;
+
+            for (u32 row = 0; row < h; ++row) {
+                const f32 py = 1.0f - (static_cast<f32>(row) + 0.5f) / static_cast<f32>(h) * 2.0f;
+                for (u32 col = 0; col < w; ++col) {
+                    const f32 px = (static_cast<f32>(col) + 0.5f) / static_cast<f32>(w) * 2.0f - 1.0f;
+
+                    const f32 a = ((y1 - y2) * (px - x2) + (x2 - x1) * (py - y2)) / denom;
+                    const f32 b = ((y2 - y0) * (px - x2) + (x0 - x2) * (py - y2)) / denom;
+                    const f32 c = 1.0f - a - b;
+                    if (a < -1e-6f || b < -1e-6f || c < -1e-6f) continue;
+
+                    f32 nx = a * n0x + b * n1x + c * n2x;
+                    f32 ny = a * n0y + b * n1y + c * n2y;
+                    f32 nz = a * n0z + b * n1z + c * n2z;
+                    f32 nl = std::sqrt(nx * nx + ny * ny + nz * nz);
+                    if (nl < 1e-8f) continue;
+                    nx /= nl;
+                    ny /= nl;
+                    nz /= nl;
+
+                    f32 diff = nx * lx + ny * ly + nz * lz;
+                    if (diff < 0.0f) diff = 0.0f;
+                    if (diff > 1.0f) diff = 1.0f;
+                    f32 light = 0.4f + 0.6f * diff;
+
+                    const u64 off = (static_cast<u64>(row) * w + col) * 4u;
+                    fb[off + 0] = ChannelToByte(albedo.r * light);
+                    fb[off + 1] = ChannelToByte(albedo.g * light);
+                    fb[off + 2] = ChannelToByte(albedo.b * light);
+                    fb[off + 3] = ChannelToByte(albedo.a);
+                }
+            }
         }
     }
 
-    bool m_active = false;
-    u64 m_draws = 0;
-    u64 m_drawCount = 0;
-    u64 m_dispatchCount = 0;
-    u64 m_transitions = 0;
-    u64 m_clears = 0;
-    u64 m_viewports = 0;
-    u64 m_scissors = 0;
-    u32 m_lastVertices = 0;
-    u32 m_lastIndices = 0;
+    IPipeline* m_pipeline = nullptr;
+    IBuffer* m_vertexBuffer = nullptr;
+    u32 m_vertexStride = 0;
+    IBuffer* m_indexBuffer = nullptr;
+    IndexFormat m_indexFormat = IndexFormat::None;
+    PrimitiveTopology m_topology = PrimitiveTopology::TriangleList;
+    IResource* m_renderTarget = nullptr;
+    MaterialDescriptor m_material;
+    bool m_hasMaterial = false;
 };
 
 class NullDevice : public IDevice {
@@ -178,51 +226,31 @@ public:
     const char* GetName() const override { return "Null (headless)"; }
 
     std::shared_ptr<IResource> CreateResource(const ResourceDesc& desc) override {
-        auto res = std::make_shared<NullResource>(desc);
-        // Assign a stable id among cpu-accessible resources so views can reference
-        // them, and keep the resource alive for the device's lifetime.
-        if (desc.cpuAccessible) {
-            res->m_id = NextId();
-        }
-        m_resources.push_back(res);
-        return res;
+        auto resource = std::make_shared<NullResource>(desc);
+        m_resources[resource->GetId()] = resource;
+        return resource;
     }
-
     std::shared_ptr<IResourceView> CreateView(const ResourceViewDesc& desc) override {
-        BS_ASSERT_MSG(desc.resource != kInvalidResourceId, "CreateView with invalid resource id");
-        IResource* raw = FindResource(desc.resource);
-        BS_ASSERT_MSG(raw != nullptr, "CreateView references unknown resource");
-        return std::make_shared<NullResourceView>(desc, raw);
+        auto it = m_resources.find(desc.resource);
+        if (it == m_resources.end()) return nullptr;
+        return std::make_shared<NullResourceView>(desc.type, desc.resource, it->second.get());
     }
-
     std::shared_ptr<ICommandBuffer> CreateCommandBuffer() override {
         return std::make_shared<NullCommandBuffer>();
     }
-
-    // Test access to the resource table.
-    std::size_t ResourceCount() const { return m_resources.size(); }
-
-private:
-    static ResourceId NextId() { return ++kNextId; }
-    IResource* FindResource(ResourceId id) {
-        for (auto& r : m_resources) {
-            if (r->GetId() == id) {
-                return r.get();
-            }
-        }
-        return nullptr;
+    std::shared_ptr<IBuffer> CreateBuffer(const void* data, u64 size) override {
+        return std::make_shared<NullBuffer>(data, size);
+    }
+    std::shared_ptr<IPipeline> CreateGraphicsPipeline(const PipelineDesc& desc) override {
+        return std::make_shared<NullPipeline>(desc);
     }
 
-    std::vector<std::shared_ptr<NullResource>> m_resources;
-    static ResourceId kNextId;
+private:
+    std::unordered_map<ResourceId, std::shared_ptr<IResource>> m_resources;
 };
-
-ResourceId NullDevice::kNextId = 0;
 
 } // namespace
 
-std::shared_ptr<IDevice> CreateNullDevice() {
-    return std::make_shared<NullDevice>();
-}
+std::shared_ptr<IDevice> CreateNullDevice() { return std::make_shared<NullDevice>(); }
 
 } // namespace banal::rhi

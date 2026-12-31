@@ -1,0 +1,76 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - "feat/**"
+  pull_request:
+    branches:
+      - main
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-test:
+    name: Build and test (null backend)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake ninja-build
+
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DBS_RENDERER_VULKAN=OFF
+
+      - name: Build
+        run: cmake --build build -j "$(nproc)"
+
+      - name: Run all tests
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Run end-to-end feature suite
+        run: ctest --test-dir build -R '^feature$' --output-on-failure
+
+      - name: Run renderer suite
+        run: ctest --test-dir build -R '^renderer$' --output-on-failure
+
+      - name: Verify runtime does not link editor code
+        run: |
+          nm build/bin/banalRuntime | tee /tmp/banal-runtime.symbols
+          if grep -Eiq '[^A-Za-z]editor[^A-Za-z]|banal::editor' /tmp/banal-runtime.symbols; then
+            echo "banalRuntime references editor symbols"
+            exit 1
+          fi
+
+  coverage:
+    name: Coverage gates
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake ninja-build python3
+
+      - name: Run coverage gates
+        run: ./scripts/coverage.sh build-coverage
+
+  vulkan-lavapipe:
+    name: Vulkan / Lavapipe (future self-hosted)
+    runs-on: [self-hosted]
+    if: false
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Future validation placeholder
+        run: echo "Enable this job on a self-hosted runner with Mesa Lavapipe and -DBS_RENDERER_VULKAN=ON."

@@ -68,7 +68,7 @@ void RegisterSystemCommands(CommandRegistry& registry) {
                                       Category::Component, Category::Asset, Category::Prefab,
                                       Category::Script, Category::Play, Category::Input,
                                       Category::Screenshot, Category::Log, Category::Test,
-                                      Category::Export}) {
+                                      Category::Export, Category::Physics, Category::Audio}) {
                 byCategory.set(std::string(CategoryName(category)),
                                Json(static_cast<i64>(registry.ByCategory(category).size())));
             }

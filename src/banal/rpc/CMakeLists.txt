@@ -22,17 +22,33 @@ add_library(banalrpc STATIC
     src/commands/PlayCommands.cpp
     src/commands/LogCommands.cpp
     src/commands/TestCommands.cpp
+    src/commands/ProjectCommands.cpp
+    src/commands/AssetCommands.cpp
+    src/commands/PrefabCommands.cpp
+    src/commands/ScriptCommands.cpp
+    src/commands/PhysicsCommands.cpp
+    src/commands/AudioCommands.cpp
+    src/commands/InputCommands.cpp
+    src/commands/ScreenshotCommands.cpp
+    src/commands/ExportCommands.cpp
 )
 
 target_include_directories(banalrpc PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
 )
+# Physics headers live at src/banal/physics/*.hpp and include ECS headers as
+# <banal/ecs/include/...>, so the src root must be on the include path.
+target_include_directories(banalrpc PRIVATE "${CMAKE_SOURCE_DIR}/src")
 
 target_compile_features(banalrpc PUBLIC cxx_std_20)
 set_target_properties(banalrpc PROPERTIES CXX_EXTENSIONS OFF)
 
-# POSIX sockets for the HTTP server; core + ecs for the types it drives.
-target_link_libraries(banalrpc PUBLIC banalcore banalecs Threads::Threads)
+# POSIX sockets for the HTTP server; core + ecs for the types it drives; the
+# subsystem libraries (asset, physics, audio, scripting, export) back the
+# command families. Still no renderer dependency: everything is headless.
+target_link_libraries(banalrpc PUBLIC
+    banalcore banalecs banalasset banaudio banalphysics banascript banal_export
+    Threads::Threads)
 
 if(CMAKE_BUILD_TYPE STREQUAL "Dist")
   target_compile_definitions(banalrpc PUBLIC BS_DIST=1)

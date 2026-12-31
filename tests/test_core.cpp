@@ -186,5 +186,6 @@ BS_TEST_CASE(JsonNumberKindsCoerce) {
     BS_CHECK_EQ(Json(0.5).dump(), std::string("0.5"));
     BS_CHECK_EQ(Json(1e20).dump(), std::string("1e+20"));
     // The kinds themselves stay distinct; only the accessors coerce.
-    BS_CHECK(Json(1.0).isNumber() && !Json(1.0).isBool());
+    BS_CHECK(Json(1.0).isNumber());
+    BS_CHECK(!Json(1.0).isBool());
 }

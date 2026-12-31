@@ -1,6 +1,9 @@
 #include <banal/rpc/BanalContext.hpp>
 
 #include <banal/core/Core.hpp>
+#include <banal/audio/AudioSystem.hpp>
+#include <banal/physics/PhysicsSystem.hpp>
+#include <banal/scripting/ScriptSystem.hpp>
 
 #include <algorithm>
 #include <chrono>
@@ -10,6 +13,9 @@ namespace banal::rpc {
 BanalContext::BanalContext(std::string projectName)
     : m_projectName(std::move(projectName)) {
     m_scenes.Create("Scene");
+    // The default scene gets the subsystem systems up front so play mode,
+    // physics stepping and script attachment work without extra wiring.
+    EnsureSceneSystems(m_scenes.ActiveScene());
     // A self-check test so `tests.run` has a baseline to execute headlessly.
     RegisterTest("smoke", [this]() -> CommandResult {
         if (m_scenes.TryActiveScene() == nullptr) {
@@ -17,6 +23,45 @@ BanalContext::BanalContext(std::string projectName)
         }
         return CommandResult::Ok(Json(std::map<std::string, Json>{{"scene", Json(SceneName())}}));
     });
+}
+
+// --- subsystems -------------------------------------------------------------
+AssetManager& BanalContext::Assets() {
+    if (m_assets == nullptr) {
+        if (m_projectPath.empty()) {
+            throw std::runtime_error("project path is not set");
+        }
+        m_assets = std::make_unique<AssetManager>(m_projectPath + "/Assets");
+    }
+    return *m_assets;
+}
+
+audio::AudioEngine& BanalContext::Audio() {
+    if (m_audioEngine == nullptr) {
+        m_audioEngine = std::make_unique<audio::AudioEngine>();
+        audio::AudioEngineConfig config;
+        config.nullBackend = true; // never open a real device under test/headless
+        m_audioEngine->Init(config);
+    }
+    return *m_audioEngine;
+}
+
+void BanalContext::EnsureSceneSystems(ecs::Scene& scene) {
+    if (scene.GetSystem<scripting::ScriptSystem>() == nullptr) {
+        scene.AddSystem<scripting::ScriptSystem>();
+    }
+    if (scene.GetSystem<PhysicsSystem>() == nullptr) {
+        scene.AddSystem<PhysicsSystem>();
+    }
+    if (scene.GetSystem<audio::AudioSystem>() == nullptr) {
+        scene.AddSystem<audio::AudioSystem>(Audio());
+    }
+}
+
+ecs::Scene& BanalContext::CreateScene(const std::string& name) {
+    ecs::Scene& scene = m_scenes.Create(name);
+    EnsureSceneSystems(scene);
+    return scene;
 }
 
 // --- play mode ------------------------------------------------------------
@@ -80,6 +125,23 @@ void BanalContext::InjectMouse(f32 x, f32 y, u8 button, bool down) {
     m_input.mouseY = y;
     ++m_input.events;
 }
+void BanalContext::InjectAxis(const std::string& axis, f32 value) {
+    m_input.axes[axis] = value;
+    ++m_input.events;
+}
+void BanalContext::BindAction(const std::string& action, const std::string& key,
+                              const std::string& axis) {
+    ActionBinding& binding = m_actions[action];
+    if (!key.empty()) {
+        binding.key = key;
+    }
+    if (!axis.empty()) {
+        binding.axis = axis;
+    }
+}
+void BanalContext::UnbindAction(const std::string& action) {
+    m_actions.erase(action);
+}
 
 // --- screenshots ----------------------------------------------------------
 void BanalContext::AddScreenshot(const Screenshot& shot) {
@@ -99,6 +161,14 @@ const BanalContext::Screenshot* BanalContext::FindScreenshot(const std::string& 
     std::lock_guard<std::mutex> lock(m_mutex);
     auto it = m_screenshots.find(name);
     return it == m_screenshots.end() ? nullptr : &it->second;
+}
+bool BanalContext::RemoveScreenshot(const std::string& name) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_screenshots.erase(name) > 0;
+}
+void BanalContext::ClearScreenshots() {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_screenshots.clear();
 }
 
 // --- logs -----------------------------------------------------------------

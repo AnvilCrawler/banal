@@ -1,5 +1,6 @@
-# Tests (spec 13). Uses a minimal dependency-free harness here; CI swaps in
-# doctest. The core test target builds with only a C++20 compiler.
+# Tests (spec 13). doctest is the test framework; each ctest binary gets the
+# pinned vendored header through the shared banal_doctest INTERFACE target.
+banal_provide_doctest()
 add_executable(banal_core_tests
     test_main.cpp
     test_core.cpp
@@ -92,6 +93,19 @@ target_link_libraries(banal_physics_tests PRIVATE banalcore banalecs banalphysic
 
 add_test(NAME physics COMMAND banal_physics_tests)
 
+# banal/editor — the headless editor command/play-mode surface (M8).
+# Undoable command surface, undo/redo, selection, panel models and play-mode
+# isolation. Headless.
+add_executable(banal_editor_tests
+    test_main.cpp
+    test_editor.cpp
+)
+target_include_directories(banal_editor_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_directories(banal_editor_tests PRIVATE "${CMAKE_BINARY_DIR}/lib")
+target_link_libraries(banal_editor_tests PRIVATE banalcore banalecs banaleditor)
+
+add_test(NAME editor COMMAND banal_editor_tests)
+
 # Renderer (spec 06, M4): NVRHI-style abstraction + headless null backend.
 # The real backend is Vulkan; the null backend runs the whole pipeline on CPU so
 # the renderer builds and tests headless.
@@ -100,6 +114,8 @@ add_executable(banal_renderer_tests
     test_renderer.cpp
 )
 target_include_directories(banal_renderer_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_compile_definitions(banal_renderer_tests PRIVATE
+    BANAL_TEST_GOLDEN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/golden")
 target_link_libraries(banal_renderer_tests PRIVATE banalrenderer)
 
 add_test(NAME renderer COMMAND banal_renderer_tests)
@@ -114,3 +130,64 @@ target_include_directories(banal_rpc_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}"
 target_link_libraries(banal_rpc_tests PRIVATE banalrpc banalecs)
 
 add_test(NAME rpc COMMAND banal_rpc_tests)
+
+# Export pipeline (spec 11, M10): validate → collect → deterministic .pak →
+# platform layout → packaged runtime smoke.
+add_executable(banal_export_tests
+    test_main.cpp
+    test_export.cpp
+)
+target_include_directories(banal_export_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(banal_export_tests PRIVATE banalcore banalecs banalasset banal_export)
+target_compile_definitions(banal_export_tests PRIVATE
+    BANAL_EXPORT_TEST_PROJECT_DIR="${CMAKE_CURRENT_BINARY_DIR}/banal_export_project"
+    BANAL_RUNTIME_BINARY="$<TARGET_FILE:banalRuntime>")
+
+add_test(NAME export COMMAND banal_export_tests)
+
+add_test(NAME export_runtime_smoke
+         COMMAND $<TARGET_FILE:banalRuntime> --pak
+                 "${CMAKE_CURRENT_BINARY_DIR}/banal_export_project/out-a/ExportGame/Assets/ExportGame.bpak")
+set_tests_properties(export_runtime_smoke PROPERTIES DEPENDS export)
+
+# macOS .app bundle packaging (spec 11, M10): deterministic bundle layout,
+# Info.plist, PkgInfo, executable/launcher/.bpak/runtime resources placement and
+# MoltenVK framework bundling. Produced and verified headlessly on Linux — no
+# Mach-O validation and no macOS runtime launch.
+add_executable(banal_export_macos_tests
+    test_main.cpp
+    test_export_macos.cpp
+)
+target_include_directories(banal_export_macos_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(banal_export_macos_tests PRIVATE banalcore banalecs banalasset banal_export)
+target_compile_definitions(banal_export_macos_tests PRIVATE
+    BANAL_EXPORT_MACOS_TEST_DIR="${CMAKE_CURRENT_BINARY_DIR}/banal_export_macos_test")
+
+add_test(NAME export_macos COMMAND banal_export_macos_tests)
+
+add_executable(banal_feature_tests
+    test_main.cpp
+    test_feature.cpp
+)
+target_include_directories(banal_feature_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(banal_feature_tests PRIVATE banalrpc banalecs banal_export)
+target_compile_definitions(banal_feature_tests PRIVATE
+    BS_FEATURE_TEST_RUNTIME="$<TARGET_FILE:banalRuntime>")
+
+add_test(NAME feature COMMAND banal_feature_tests)
+
+foreach(banal_test_target IN ITEMS
+        banal_core_tests
+        banal_asset_tests
+        banal_ecs_tests
+        banal_audio_tests
+        banal_scripting_tests
+        banal_physics_tests
+        banal_editor_tests
+        banal_renderer_tests
+        banal_rpc_tests
+        banal_export_tests
+        banal_export_macos_tests
+        banal_feature_tests)
+  target_link_libraries(${banal_test_target} PRIVATE banal_doctest)
+endforeach()

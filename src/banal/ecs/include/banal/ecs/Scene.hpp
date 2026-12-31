@@ -260,6 +260,18 @@ public:
 
     std::size_t GetSystemCount() const { return m_systems.size(); }
     std::vector<std::string> GetSystemOrder() const; // execution order, for tests/panel
+    // The first system of type TSystem in execution order, or null. The RPC
+    // control plane and the editor use this to reach the subsystem systems
+    // (Script, Physics, Audio) without the scene knowing their types.
+    template<typename TSystem>
+    TSystem* GetSystem() const {
+        for (const Scope<System>& system : m_systems) {
+            if (TSystem* found = dynamic_cast<TSystem*>(system.get())) {
+                return found;
+            }
+        }
+        return nullptr;
+    }
 
     // World transforms, then systems in order, then the deferred queues.
     void Update(f32 deltaTime);

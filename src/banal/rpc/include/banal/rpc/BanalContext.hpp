@@ -10,7 +10,10 @@
 // attached (null under test), and the context is fully usable headless.
 #include <banal/rpc/Base.hpp>
 
+#include <banal/asset/AssetManager.hpp>
+#include <banal/audio/AudioEngine.hpp>
 #include <banal/ecs/Scene.hpp>
+#include <banal/export/Export.hpp>
 #include <banal/rpc/SceneStore.hpp>
 
 #include <atomic>
@@ -38,6 +41,29 @@ public:
     const std::string& ProjectName() const { return m_projectName; }
     const std::string& ProjectPath() const { return m_projectPath; }
     void SetProjectPath(const std::string& path) { m_projectPath = path; }
+    // Project-level settings (name, version, start scene, ...). Free-form Json
+    // owned by the control plane; project.settings_get/set read and merge it.
+    Json& ProjectSettings() { return m_projectSettings; }
+    const Json& ProjectSettings() const { return m_projectSettings; }
+    // Dirty flag: set by mutating commands, cleared by project.save/load.
+    void MarkDirty() { m_dirty = true; }
+    void SetDirty(bool dirty) { m_dirty = dirty; }
+    bool IsDirty() const { return m_dirty; }
+
+    // --- subsystems -----------------------------------------------------------
+    // The project's asset manager, rooted at <projectPath>/Assets (derived
+    // data lands under <projectPath>/Assets/Derived). Created on first use;
+    // the project path must be set first.
+    AssetManager& Assets();
+    // The audio engine, created on first use with the null backend so no real
+    // device is ever opened under test/headless.
+    audio::AudioEngine& Audio();
+    // Attach the scripting, physics and audio systems to a scene if missing.
+    // The default scene gets them at construction; scenes created through
+    // CreateScene and scenes loaded over an existing one get them here too.
+    void EnsureSceneSystems(ecs::Scene& scene);
+    // Create a named scene in the store and wire its subsystem systems.
+    ecs::Scene& CreateScene(const std::string& name);
 
     // --- play mode (spec 10: play works on a scene copy; here we drive the
     //     live scene's update loop so the control plane is deterministic and
@@ -67,11 +93,22 @@ public:
         f32 mouseY = 0.0f;
         u8 mouseButtons = 0; // bit0 left, bit1 right, bit2 middle
         u64 events = 0;
+        std::map<std::string, f32> axes;     // injected analog axis values
     };
     InputState& Input() { return m_input; }
     const InputState& Input() const { return m_input; }
     void InjectKey(const std::string& key, bool down);
     void InjectMouse(f32 x, f32 y, u8 button, bool down);
+    void InjectAxis(const std::string& axis, f32 value);
+    // Action bindings: an action maps to at most one key and one axis.
+    struct ActionBinding {
+        std::string key;
+        std::string axis;
+    };
+    void BindAction(const std::string& action, const std::string& key,
+                    const std::string& axis);
+    void UnbindAction(const std::string& action);
+    const std::map<std::string, ActionBinding>& Actions() const { return m_actions; }
 
     // --- screenshots --------------------------------------------------------
     struct Screenshot {
@@ -85,6 +122,26 @@ public:
     void AddScreenshot(const Screenshot& shot);
     std::vector<Screenshot> Screenshots() const;
     const Screenshot* FindScreenshot(const std::string& name) const;
+    bool RemoveScreenshot(const std::string& name);
+    void ClearScreenshots();
+
+    // --- export ---------------------------------------------------------------
+    // Export configuration (persisted across commands) and the result of the
+    // last export.project run.
+    struct ExportConfig {
+        std::string outputDir;               // empty = <projectPath>/Export
+        std::string gameName = "banalGame";
+        std::string engineVersion = "0.0.1";
+        std::string runtimePath;             // empty = do not copy a runtime
+        bool runSmokeTest = false;
+    };
+    ExportConfig& Export() { return m_exportConfig; }
+    const ExportConfig& Export() const { return m_exportConfig; }
+    export_::ExportResult& LastExport() { return m_lastExport; }
+    const export_::ExportResult* TryLastExport() const {
+        return m_hasLastExport ? &m_lastExport : nullptr;
+    }
+    void SetHasLastExport(bool has) { m_hasLastExport = has; }
 
     // --- logs (spec 11 logs) ------------------------------------------------
     // The log sink captures every message into a ring buffer so `logs.get`
@@ -120,10 +177,21 @@ private:
 
     std::string m_projectName;
     std::string m_projectPath;
+    // Declared before the scene store so they outlive every scene: scenes hold
+    // an AudioSystem that references the engine by pointer.
+    std::unique_ptr<AssetManager> m_assets;
+    std::unique_ptr<audio::AudioEngine> m_audioEngine;
     SceneStore m_scenes;
+
+    Json m_projectSettings;
+    bool m_dirty = false;
+    ExportConfig m_exportConfig;
+    export_::ExportResult m_lastExport;
+    bool m_hasLastExport = false;
 
     PlayState m_play;
     InputState m_input;
+    std::map<std::string, ActionBinding> m_actions;
 
     // Screenshots, keyed by name (last write wins for a given name).
     mutable std::mutex m_mutex;

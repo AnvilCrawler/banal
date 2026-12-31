@@ -42,6 +42,12 @@ include(ThirdParty)   # FetchContent helpers + vendored single-file headers
 # Libraries and executables. The runtime never links editor code (editor is a
 # standalone executable; stripping is verified by a CI symbol check).
 # ---------------------------------------------------------------------------
+option(BS_ENABLE_COVERAGE "Instrument C++ sources with gcov coverage flags" OFF)
+if(BS_ENABLE_COVERAGE)
+  add_compile_options($<$<COMPILE_LANGUAGE:CXX>:--coverage>)
+  add_link_options(--coverage)
+endif()
+
 add_subdirectory(src/banal/core)
 add_subdirectory(src/banal/asset)
 add_subdirectory(src/banal/ecs)      # spec 05 — ECS + scene (EnTT behind Scene)
@@ -57,17 +63,22 @@ add_subdirectory(src/banal/scripting) # spec 09 — Lua 5.4 + sol2 scripting
 # Vulkan backend is the one system dependency; the null backend runs the pipeline
 # on CPU so the renderer builds and tests headless.
 add_subdirectory(src/banal/renderer)
-# add_subdirectory(src/banal/editor)   # M8
+add_subdirectory(src/banal/editor)   # M8 — headless editor command/play-mode surface
 add_subdirectory(src/banal/rpc)      # M9 — agent-control JSON-RPC server + CLI/MCP
+add_subdirectory(src/banal/export)   # M10 — one-shot export pipeline
 
 add_executable(banalRuntime src/runtime/main.cpp)     # M1
 add_executable(banalEditor src/editor-app/main.cpp)   # M8
+add_executable(banalExport src/export-app/main.cpp)   # M10
 
 # Both executables consume the core (logging, app loop, clock), so they must
 # link it — that also propagates the core's PUBLIC include dir to them. The
-# runtime additionally owns the scene, so it links the ECS (spec 05).
-target_link_libraries(banalRuntime PRIVATE banalcore banalecs)
-target_link_libraries(banalEditor  PRIVATE banalcore)
+# The runtime additionally owns the scene, so it links the ECS (spec 05).
+# The editor links the editor core (which brings banalcore + banalecs transitively);
+# the runtime must never link the editor (editor is a standalone executable).
+target_link_libraries(banalRuntime PRIVATE banalcore banalecs banalasset)
+target_link_libraries(banalEditor  PRIVATE banalcore banalecs banaleditor)
+target_link_libraries(banalExport  PRIVATE banal_export banalcore banalasset banalecs)
 
 # ---------------------------------------------------------------------------
 # Tests. doctest; 5 layers; coverage gates live in CI (see 13-Testing.md).

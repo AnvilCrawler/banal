@@ -86,6 +86,45 @@ endfunction()
 set(BANAL_LUA_VERSION "5.4.6")
 set(BANAL_LUA_URL "https://www.lua.org/ftp/lua-${BANAL_LUA_VERSION}.tar.gz")
 set(BANAL_LUA_SHA256 "7d5ea1b9cb6aa0b59ca3dde1c6adcb57ef83a1ba8e5432c0ecd06bf439b3ad88")
+# --- doctest: the testing framework (spec 02 dependency table, spec 13) -----
+# doctest is the single-header test framework pinned under spec 02. Like EnTT,
+# the vendored header wins for offline builds; otherwise the pinned archive is
+# fetched and its include directory is used.
+set(BANAL_DOCTEST_TAG "v2.4.11")
+set(BANAL_DOCTEST_SHA "5149b1ab868b279fa7b3f60734840157fb86d44d")
+set(BANAL_DOCTEST_URL "https://github.com/doctest/doctest/archive/refs/tags/${BANAL_DOCTEST_TAG}.tar.gz")
+set(BANAL_DOCTEST_SHA256 "632ed2c05a7f53fa961381497bf8069093f0d6628c5f26286161fbd32a560186")
+
+function(banal_provide_doctest)
+  if(TARGET banal_doctest)
+    return()
+  endif()
+
+  add_library(banal_doctest INTERFACE)
+  target_compile_features(banal_doctest INTERFACE cxx_std_20)
+
+  set(vendored_dir "${PROJECT_SOURCE_DIR}/third_party/single_file")
+  if(EXISTS "${vendored_dir}/doctest/doctest.h")
+    target_include_directories(banal_doctest INTERFACE "${vendored_dir}")
+    message(STATUS "doctest: using vendored ${BANAL_DOCTEST_TAG} (${vendored_dir}/doctest/doctest.h)")
+    return()
+  endif()
+
+  include(FetchContent)
+  FetchContent_Declare(doctest
+    URL      "${BANAL_DOCTEST_URL}"
+    URL_HASH SHA256=${BANAL_DOCTEST_SHA256}
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+  )
+  FetchContent_GetProperties(doctest)
+  if(NOT doctest_POPULATED)
+    FetchContent_Populate(doctest)
+  endif()
+  # Header-only use: doctest's own CMake package/tests/examples are never built.
+  target_include_directories(banal_doctest INTERFACE "${doctest_SOURCE_DIR}")
+  message(STATUS "doctest: fetched ${BANAL_DOCTEST_TAG} (${BANAL_DOCTEST_SHA})")
+endfunction()
+
 set(BANAL_SOL2_TAG "v3.5.0")
 set(BANAL_SOL2_SHA "9190880c593dfb018ccf5cc9729ab87739709862")
 set(BANAL_SOL2_URL "https://github.com/ThePhD/sol2/archive/refs/tags/${BANAL_SOL2_TAG}.tar.gz")

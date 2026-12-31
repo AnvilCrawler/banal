@@ -17,6 +17,8 @@ const char* CategoryName(Category category) {
         case Category::Log: return "log";
         case Category::Test: return "test";
         case Category::Export: return "export";
+        case Category::Physics: return "physics";
+        case Category::Audio: return "audio";
         case Category::Count: return "count";
     }
     return "unknown";
@@ -36,6 +38,8 @@ Category CategoryFromName(const std::string& name) {
     if (name == "log") return Category::Log;
     if (name == "test") return Category::Test;
     if (name == "export") return Category::Export;
+    if (name == "physics") return Category::Physics;
+    if (name == "audio") return Category::Audio;
     return Category::Count;
 }
 
