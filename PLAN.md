@@ -1,7 +1,7 @@
 # banal — Implementation Plan
 
 **Spec:** DESIGN.md (Banal Design Specification v0.2, index)  
-**Branch:** `integrate/banal-validation` · **License:** MIT · **Repo:** AnvilCrawler/banal  
+**Branch:** `main` (integrated from `feat/m10-macos-rebased`) · **License:** MIT · **Repo:** AnvilCrawler/banal  
 **Last updated:** 2026-12-31
 
 This plan maps the phased implementation plan (M0–M17) from the spec to the
@@ -199,6 +199,8 @@ integration:
 
 ## Push status
 
-`integrate/banal-validation` is the integration branch containing the validated
-M4, M8, M10 and M11 work plus the test/coverage fixes. It is ready for push to
-`origin/feat/m10-macos-rebased`; merge to `main` should follow after CI and review.
+`integrate/banal-validation` contained the validated M4, M8, M10 and M11 stack.
+It was pushed to `origin/feat/m10-macos-rebased` at `bde949f`, then merged into
+`main` with merge commit `a4739e1`. The merge commit was revalidated with null
+`ctest` 14/14, Vulkan/Lavapipe `ctest` 14/14, coverage gates passing, and an
+editor-free `banalRuntime`.
