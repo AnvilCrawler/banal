@@ -100,6 +100,8 @@ add_executable(banal_renderer_tests
     test_renderer.cpp
 )
 target_include_directories(banal_renderer_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_compile_definitions(banal_renderer_tests PRIVATE
+    BANAL_TEST_GOLDEN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/golden")
 target_link_libraries(banal_renderer_tests PRIVATE banalrenderer)
 
 add_test(NAME renderer COMMAND banal_renderer_tests)
@@ -133,3 +135,16 @@ add_test(NAME export_runtime_smoke
          COMMAND $<TARGET_FILE:banalRuntime> --pak
                  "${CMAKE_CURRENT_BINARY_DIR}/banal_export_project/out-a/ExportGame/Assets/ExportGame.bpak")
 set_tests_properties(export_runtime_smoke PROPERTIES DEPENDS export)
+
+# End-to-end acceptance scenarios (M11): public RPC request path through the
+# dispatcher, ECS, play control and export pipeline in one headless process.
+add_executable(banal_feature_tests
+    test_main.cpp
+    test_feature.cpp
+)
+target_include_directories(banal_feature_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(banal_feature_tests PRIVATE banalrpc banalecs banal_export)
+target_compile_definitions(banal_feature_tests PRIVATE
+    BS_FEATURE_TEST_RUNTIME="$<TARGET_FILE:banalRuntime>")
+
+add_test(NAME feature COMMAND banal_feature_tests)

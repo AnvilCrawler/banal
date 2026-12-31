@@ -8,7 +8,13 @@
 #include "test_harness.hpp"
 
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <utility>
+#include <vector>
 
 using namespace banal;
 using namespace banal::rhi;
@@ -43,6 +49,50 @@ MakeRenderTarget(std::shared_ptr<IDevice> dev, u32 w, u32 h, Format fmt, Color c
 inline u8 ToByte(f32 c) {
     const f32 cl = std::min<f32>(1.0f, std::max<f32>(0.0f, c));
     return static_cast<u8>(cl * 255.0f + 0.5f);
+}
+
+const char* GoldenDirectory() {
+#ifdef BANAL_TEST_GOLDEN_DIR
+    return BANAL_TEST_GOLDEN_DIR;
+#else
+    return "tests/golden";
+#endif
+}
+
+bool UpdateGoldensRequested() {
+    const char* value = std::getenv("BS_RENDERER_UPDATE_GOLDENS");
+    return value != nullptr && *value != '\0' && std::strcmp(value, "0") != 0;
+}
+
+void SaveGoldenBytes(const char* name, const unsigned char* bytes, std::size_t size) {
+    std::filesystem::path dir(GoldenDirectory());
+    std::filesystem::create_directories(dir);
+    const std::filesystem::path path = dir / name;
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out.write(reinterpret_cast<const char*>(bytes), static_cast<std::streamsize>(size));
+}
+
+bool LoadGoldenBytes(const char* name, std::vector<u8>& out) {
+    std::string path(GoldenDirectory());
+    path += '/';
+    path += name;
+    std::ifstream in(path, std::ios::binary | std::ios::ate);
+    if (!in) return false;
+    const std::streamoff size = in.tellg();
+    if (size <= 0) return false;
+    in.seekg(0);
+    out.resize(static_cast<std::size_t>(size));
+    return static_cast<bool>(in.read(
+        reinterpret_cast<char*>(out.data()), static_cast<std::streamsize>(size)));
+}
+
+u32 MaxByteDifference(const unsigned char* a, const unsigned char* b, std::size_t size) {
+    u32 maxDiff = 0;
+    for (std::size_t i = 0; i < size; ++i) {
+        const int diff = a[i] > b[i] ? a[i] - b[i] : b[i] - a[i];
+        if (static_cast<u32>(diff) > maxDiff) maxDiff = static_cast<u32>(diff);
+    }
+    return maxDiff;
 }
 
 // The shared golden-triangle scene: a large triangle covering the whole target,
@@ -121,6 +171,16 @@ BS_TEST_CASE(ClearRenderTargetFillsFramebuffer) {
         BS_CHECK_EQ(fb[i + 1], g);
         BS_CHECK_EQ(fb[i + 2], b);
         BS_CHECK_EQ(fb[i + 3], a);
+    }
+
+    if (UpdateGoldensRequested()) {
+        SaveGoldenBytes("null_clear.bin", fb.data(), fb.size());
+    }
+    std::vector<u8> golden;
+    BS_CHECK(LoadGoldenBytes("null_clear.bin", golden));
+    BS_CHECK_EQ(golden.size(), fb.size());
+    if (golden.size() == fb.size()) {
+        BS_CHECK_EQ(MaxByteDifference(golden.data(), fb.data(), fb.size()), 0u);
     }
 }
 
@@ -264,6 +324,16 @@ BS_TEST_CASE(NullShaderMaterialTriangleGolden) {
     // The clear still shows at a corner the triangle does not reach... it does
     // reach everywhere here, so verify the alpha channel of a covered pixel instead.
     BS_CHECK_EQ(fb[off + 3], ToByte(1.0f));
+
+    if (UpdateGoldensRequested()) {
+        SaveGoldenBytes("null_triangle.bin", fb.data(), fb.size());
+    }
+    std::vector<u8> golden;
+    BS_CHECK(LoadGoldenBytes("null_triangle.bin", golden));
+    BS_CHECK_EQ(golden.size(), fb.size());
+    if (golden.size() == fb.size()) {
+        BS_CHECK_EQ(MaxByteDifference(golden.data(), fb.data(), fb.size()), 0u);
+    }
 }
 
 #ifdef BS_RENDERER_HAS_VULKAN
@@ -443,12 +513,14 @@ BS_TEST_CASE(VulkanShaderPipelineTriangleGolden) {
     const auto& cpuFb = cpuRenderer.GetFramebuffer();
     BS_CHECK_EQ(cpuFb.size(), fb.size());
     if (cpuFb.size() == fb.size()) {
-        u32 maxDiff = 0;
-        for (u64 i = 0; i < fb.size(); ++i) {
-            const int v = fb[i] > cpuFb[i] ? fb[i] - cpuFb[i] : cpuFb[i] - fb[i];
-            if (static_cast<u32>(v) > maxDiff) maxDiff = static_cast<u32>(v);
-        }
-        BS_CHECK(maxDiff <= 8);
+        BS_CHECK(MaxByteDifference(fb.data(), cpuFb.data(), fb.size()) <= 8u);
+    }
+
+    std::vector<u8> golden;
+    BS_CHECK(LoadGoldenBytes("null_triangle.bin", golden));
+    BS_CHECK_EQ(golden.size(), fb.size());
+    if (golden.size() == fb.size()) {
+        BS_CHECK(MaxByteDifference(fb.data(), golden.data(), fb.size()) <= 8u);
     }
 }
 #endif
