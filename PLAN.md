@@ -45,7 +45,7 @@ that must pass. Status is updated as work completes.
 
 ### M4 — Renderer
 - **Spec:** Ch 06 (NVRHI/Vulkan, forward+, IBL, shadows, GTAO, HDR)
-- **Status:** 🚧 in progress (NVRHI abstraction + null backend complete; real Vulkan backend unblocked by rootless Vulkan SDK/Lavapipe build host; initial offscreen device/clear/readback increment in progress)
+- **Status:** 🚧 in progress (NVRHI abstraction + null backend complete; real Vulkan backend increment validated on rootless Lavapipe; shader/draw pipeline still pending)
 - **Deliverable:** `src/banal/renderer/` with NVRHI-style device, command buffer, resources/views, fixed pass list, null backend, and real Vulkan device path
 - **Acceptance:** headless lavapipe render test, golden frame comparison
 - **Note:** The renderer's acceptance criteria require the Vulkan SDK + lavapipe (the only system dependency). The original `/home/hermes` container is unprivileged, so the scaffold initially shipped a **null backend** that runs the whole pipeline on CPU. The `open_terminal` workspace now provides a rootless development host: source `~/dev-env.sh` for GCC 14.2.0, CMake 3.31.6, Ninja 1.12.1, Vulkan SDK 1.4.370.0, and Mesa Lavapipe. The real Vulkan backend implements the same `IDevice`/`ICommandBuffer`/`IResource`/`IResourceView` interfaces and is selected behind `BS_RENDERER_VULKAN`.
@@ -153,6 +153,7 @@ questions), M16 (Glossary), M17 (Decisions & rationale) are still ⬜ pending.
 | 2026-12-30 | M4 | 📦 scaffold — banalrenderer (NVRHI-style IDevice/ICommandBuffer/IResource/IResourceView + fixed 3-pass list: DepthNormalPrepass, ForwardPlus, PostHDR; null backend runs the pipeline on CPU). Builds clean, 6/6 renderer cases (82 checks) + full ctest 8/8. Real Vulkan backend deferred to a GPU/lavapipe host (the only system dependency; container is unprivileged, no root/GPU). Commit pending. |
 | 2026-12-30 | M9 | 📦 scaffold complete — banalrpc (JSON-RPC/HTTP server, token auth, RPC/HTTP/MCP/CLI front-ends, shared command registry, 34 default commands). RPC IDs are exposed 1-based so JSON callers can use 0 as "missing" while raw EnTT IDs remain internal. 23/23 RPC cases (86 checks), MCP `tools/list` smoke-tested, full ctest 9/9. Remaining M9 command families deferred. |
 | 2026-12-30 | M4 environment | ✅ rootless build/test host established in `open_terminal`: `. ~/dev-env.sh` enables GCC 14.2.0, CMake 3.31.6, Ninja 1.12.1, Vulkan SDK 1.4.370.0, and Mesa Lavapipe CPU driver. A full CMake+Ninja C/C++ smoke build and `vulkaninfo` passed. This unblocks the real Vulkan renderer increment. |
+| 2026-12-30 | M4 Vulkan increment | ✅ real `VulkanDevice` + command-buffer clear/readback validated headless on Lavapipe. Built with `-DBS_RENDERER_VULKAN=ON`; renderer suite 7/7 cases (152 checks), including `VulkanBackendClearsAndReadsBackColorTarget`. |
 
 ## Development environment
 
@@ -163,4 +164,4 @@ questions), M16 (Glossary), M17 (Decisions & rationale) are still ⬜ pending.
 
 ## Push status
 
-Local `main` is pushed to `origin/main` (M2+M3+M4 scaffold+M5+M6+M7+M9 scaffold+docs). The pushed M9 scaffold commit is `328446e`; this status update follows on top and is pushed with the same operation.
+Local `feat/vulkan-backend` is pushed to origin and contains the validated Vulkan renderer increment. It is merged to `main` after review/CI. The previous pushed M9 scaffold commit remains `328446e`.
