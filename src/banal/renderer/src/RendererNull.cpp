@@ -113,6 +113,11 @@ public:
     }
     void SetPrimitiveTopology(PrimitiveTopology topology) override { m_topology = topology; }
 
+    void SetMaterialDescriptor(const MaterialDescriptor& material) override {
+        m_material = material;
+        m_hasMaterial = true;
+    }
+
     void Draw(u32 vertexCount, u32) override { Rasterize(vertexCount, false); }
     void DrawIndexed(u32 indexCount, u32) override { Rasterize(indexCount, true); }
     void Dispatch(u32, u32, u32) override {}
@@ -142,7 +147,7 @@ private:
                            : 0;
         if (indexed) idx = static_cast<const u32*>(m_indexBuffer->GetData());
 
-        const Color& albedo = pd.material.albedo;
+        const Color& albedo = m_hasMaterial ? m_material.albedo : pd.material.albedo;
 
         // Fixed lighting direction (matches the GLSL fragment shader).
         const f32 len = std::sqrt(0.3f * 0.3f + 0.4f * 0.4f + 0.9f * 0.9f);
@@ -212,6 +217,8 @@ private:
     IndexFormat m_indexFormat = IndexFormat::None;
     PrimitiveTopology m_topology = PrimitiveTopology::TriangleList;
     IResource* m_renderTarget = nullptr;
+    MaterialDescriptor m_material;
+    bool m_hasMaterial = false;
 };
 
 class NullDevice : public IDevice {

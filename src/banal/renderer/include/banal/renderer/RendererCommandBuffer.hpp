@@ -3,7 +3,8 @@
 // Spec 06 (M4). ICommandBuffer is what the renderer records into; the backend
 // executes it. Extends the clear/transition/draw API with pipeline state setters
 // (SetPipeline, BindVertexBuffer, BindIndexBuffer, SetPrimitiveTopology) so a real
-// draw of a mesh/material can be recorded.
+// draw of a mesh/material can be recorded, plus the material descriptor that
+// backends pack into push constants (Vulkan) or shade with directly (null).
 #include <banal/renderer/RendererResource.hpp>
 #include <banal/renderer/RendererContent.hpp>
 
@@ -33,6 +34,10 @@ public:
     virtual void BindVertexBuffer(u32 slot, IBuffer* buffer, u32 stride, u32 offset = 0) = 0;
     virtual void BindIndexBuffer(IBuffer* buffer, IndexFormat format, u32 offset = 0) = 0;
     virtual void SetPrimitiveTopology(PrimitiveTopology topology) = 0;
+
+    // Material descriptor for subsequent draws (M4). Vulkan packs it into push
+    // constants per draw; the null backend shades CPU-side with it directly.
+    virtual void SetMaterialDescriptor(const MaterialDescriptor& material) = 0;
 
     virtual void Draw(u32 vertexCount, u32 instanceCount = 1) = 0;
     virtual void DrawIndexed(u32 indexCount, u32 instanceCount = 1) = 0;

@@ -63,6 +63,14 @@ void Renderer::Render(const PassList& passList) {
                 }
             }
 
+            // Material descriptor: the draw's material when present, otherwise the
+            // mesh pipeline's baked descriptor. Backends pack/shade it per draw.
+            if (d.material != nullptr) {
+                cmd->SetMaterialDescriptor(d.material->descriptor());
+            } else if (d.mesh != nullptr && d.mesh->pipeline != nullptr) {
+                cmd->SetMaterialDescriptor(d.mesh->pipeline->GetDesc().material);
+            }
+
             if (d.indexed) {
                 cmd->DrawIndexed(d.indexCount, d.instanceCount);
             } else {

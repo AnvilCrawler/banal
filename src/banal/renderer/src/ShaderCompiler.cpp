@@ -69,7 +69,7 @@ bool CompileWithGlslang(const std::string& inGlsl, const std::string& outSpv,
 // Compile with glslc (AMD shader compiler): infer stage from extension.
 bool CompileWithGlslc(const std::string& inGlsl, const std::string& outSpv,
                       std::string* outLog) {
-    std::string cmd = "glslc --target-env=vulkan1.3 -o \"" + outSpv + "\" \"" + inGlsl + "\"";
+    std::string cmd = "glslc --target-env=vulkan1.0 -o \"" + outSpv + "\" \"" + inGlsl + "\"";
     return RunCapture(cmd, outLog);
 }
 
