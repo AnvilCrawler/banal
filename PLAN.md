@@ -173,4 +173,7 @@ Remaining roadmap work:
 
 ## Push status
 
-Local `feat/vulkan-backend` is pushed to origin and contains the validated Vulkan renderer increment. It is merged to `main` after review/CI. The previous pushed M9 scaffold commit remains `328446e`.
+Local `feat/vulkan-backend` is pushed to origin through `fa5e106` (Linux export
+pipeline `03a9475`, docs/CI `fa5e106`) and contains the validated Vulkan renderer
+increment. It is merged to `main` after review/CI. The previous pushed M9 scaffold
+commit remains `328446e`.
