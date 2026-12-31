@@ -43,7 +43,9 @@ inline int RunAll() {
     for (auto& tc : Registry()) {
         int before = Failures();
         std::printf("[ RUN      ] %s\n", tc.name.c_str());
+        std::fflush(stdout);
         tc.fn();
+        std::fflush(stdout);
         if (Failures() == before) {
             ++passed;
             std::printf("[   PASSED  ] %s\n", tc.name.c_str());

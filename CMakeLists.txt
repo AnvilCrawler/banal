@@ -57,7 +57,7 @@ add_subdirectory(src/banal/scripting) # spec 09 — Lua 5.4 + sol2 scripting
 # Vulkan backend is the one system dependency; the null backend runs the pipeline
 # on CPU so the renderer builds and tests headless.
 add_subdirectory(src/banal/renderer)
-# add_subdirectory(src/banal/editor)   # M8
+add_subdirectory(src/banal/editor)   # M8 — headless editor command/play-mode surface
 add_subdirectory(src/banal/rpc)      # M9 — agent-control JSON-RPC server + CLI/MCP
 add_subdirectory(src/banal/export)   # M10 — one-shot export pipeline
 
@@ -67,9 +67,11 @@ add_executable(banalExport src/export-app/main.cpp)   # M10
 
 # Both executables consume the core (logging, app loop, clock), so they must
 # link it — that also propagates the core's PUBLIC include dir to them. The
-# runtime additionally owns the scene, so it links the ECS (spec 05).
+# The runtime additionally owns the scene, so it links the ECS (spec 05).
+# The editor links the editor core (which brings banalcore + banalecs transitively);
+# the runtime must never link the editor (editor is a standalone executable).
 target_link_libraries(banalRuntime PRIVATE banalcore banalecs banalasset)
-target_link_libraries(banalEditor  PRIVATE banalcore)
+target_link_libraries(banalEditor  PRIVATE banalcore banalecs banaleditor)
 target_link_libraries(banalExport  PRIVATE banal_export banalcore banalasset banalecs)
 
 # ---------------------------------------------------------------------------

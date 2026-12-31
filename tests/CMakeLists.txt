@@ -92,6 +92,19 @@ target_link_libraries(banal_physics_tests PRIVATE banalcore banalecs banalphysic
 
 add_test(NAME physics COMMAND banal_physics_tests)
 
+# banal/editor — the headless editor command/play-mode surface (M8).
+# Undoable command surface, undo/redo, selection, panel models and play-mode
+# isolation. Headless.
+add_executable(banal_editor_tests
+    test_main.cpp
+    test_editor.cpp
+)
+target_include_directories(banal_editor_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_directories(banal_editor_tests PRIVATE "${CMAKE_BINARY_DIR}/lib")
+target_link_libraries(banal_editor_tests PRIVATE banalcore banalecs banaleditor)
+
+add_test(NAME editor COMMAND banal_editor_tests)
+
 # Renderer (spec 06, M4): NVRHI-style abstraction + headless null backend.
 # The real backend is Vulkan; the null backend runs the whole pipeline on CPU so
 # the renderer builds and tests headless.
