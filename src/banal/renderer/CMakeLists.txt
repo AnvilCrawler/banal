@@ -4,6 +4,7 @@
 # pipeline on CPU. A Vulkan backend implements IDevice/ICommandBuffer/IResource/
 # IResourceView and is selected behind BS_RENDERER_VULKAN.
 add_library(banalrenderer
+    src/ShaderCompiler.cpp
     src/RendererNull.cpp
     src/RendererPass.cpp
     src/RendererRenderer.cpp
@@ -49,6 +50,16 @@ if(BS_RENDERER_VULKAN)
   target_link_libraries(banalrenderer PUBLIC "${Vulkan_LIBRARY}" "${CMAKE_DL_LIBS}")
   target_compile_definitions(banalrenderer PUBLIC BS_RENDERER_HAS_VULKAN=1)
   message(STATUS "banal/renderer: Vulkan backend enabled (${Vulkan_LIBRARY})")
+endif()
+
+# The renderer compiles GLSL -> SPIR-V at runtime. glslangValidator / glslc are
+# optional at build time (detected at runtime from $VULKAN_SDK / $PATH), but we
+# probe here so a missing compiler is reported clearly instead of at draw time.
+find_program(GLSLANG_VALIDATOR NAMES glslangValidator glslc)
+if(GLSLANG_VALIDATOR)
+  message(STATUS "banal/renderer: SPIR-V compiler found (${GLSLANG_VALIDATOR})")
+else()
+  message(STATUS "banal/renderer: no SPIR-V compiler on PATH; shader compile will fail at runtime")
 endif()
 
 if(CMAKE_BUILD_TYPE STREQUAL "Dist")

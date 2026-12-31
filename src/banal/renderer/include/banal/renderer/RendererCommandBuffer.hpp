@@ -1,11 +1,16 @@
 #pragma once
 // banal/rhi/RendererCommandBuffer.hpp — command recording interface.
-// Spec 06. ICommandBuffer is what the renderer records into; the backend executes
-// it. The null backend records the commands it understands (clears, transitions,
-// draws) so the renderer can be exercised end-to-end without a GPU.
+// Spec 06 (M4). ICommandBuffer is what the renderer records into; the backend
+// executes it. Extends the clear/transition/draw API with pipeline state setters
+// (SetPipeline, BindVertexBuffer, BindIndexBuffer, SetPrimitiveTopology) so a real
+// draw of a mesh/material can be recorded.
 #include <banal/renderer/RendererResource.hpp>
+#include <banal/renderer/RendererContent.hpp>
 
 namespace banal::rhi {
+
+class IPipeline;
+class IBuffer;
 
 class ICommandBuffer {
 public:
@@ -22,6 +27,12 @@ public:
 
     virtual void SetViewport(f32 x, f32 y, f32 width, f32 height, f32 minDepth, f32 maxDepth) = 0;
     virtual void SetScissor(i32 x, i32 y, u32 width, u32 height) = 0;
+
+    // Pipeline state (M4).
+    virtual void SetPipeline(IPipeline* pipeline) = 0;
+    virtual void BindVertexBuffer(u32 slot, IBuffer* buffer, u32 stride, u32 offset = 0) = 0;
+    virtual void BindIndexBuffer(IBuffer* buffer, IndexFormat format, u32 offset = 0) = 0;
+    virtual void SetPrimitiveTopology(PrimitiveTopology topology) = 0;
 
     virtual void Draw(u32 vertexCount, u32 instanceCount = 1) = 0;
     virtual void DrawIndexed(u32 indexCount, u32 instanceCount = 1) = 0;

@@ -48,6 +48,21 @@ void Renderer::Render(const PassList& passList) {
         // Record the pass's draws.
         for (const DrawCommand& d : pass.draws) {
             m_drawCalls += d.instanceCount;
+
+            // Bind the mesh's pipeline + buffers + topology before drawing.
+            if (d.mesh != nullptr) {
+                if (d.mesh->pipeline != nullptr) cmd->SetPipeline(d.mesh->pipeline.get());
+                if (d.mesh->vertexBuffer != nullptr) {
+                    cmd->BindVertexBuffer(0, d.mesh->vertexBuffer.get(), d.mesh->vertexStride, 0);
+                }
+                if (d.indexed && d.mesh->indexBuffer != nullptr) {
+                    cmd->BindIndexBuffer(d.mesh->indexBuffer.get(), d.mesh->indexFormat, 0);
+                }
+                if (d.mesh->topology != PrimitiveTopology::Unknown) {
+                    cmd->SetPrimitiveTopology(d.mesh->topology);
+                }
+            }
+
             if (d.indexed) {
                 cmd->DrawIndexed(d.indexCount, d.instanceCount);
             } else {
