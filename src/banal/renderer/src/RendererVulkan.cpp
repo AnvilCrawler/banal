@@ -1097,7 +1097,7 @@ std::shared_ptr<IPipeline> VulkanDevice::CreateGraphicsPipeline(const PipelineDe
         return nullptr;
     }
 
-    VkPipelineShaderStageCreateInfo stages[2];
+    VkPipelineShaderStageCreateInfo stages[2]{};
     stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
     stages[0].module = vsModule;

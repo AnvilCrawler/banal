@@ -35,6 +35,9 @@ jobs:
       - name: Run all tests
         run: ctest --test-dir build --output-on-failure
 
+      - name: Run end-to-end feature suite
+        run: ctest --test-dir build -R '^feature$' --output-on-failure
+
       - name: Run renderer suite
         run: ctest --test-dir build -R '^renderer$' --output-on-failure
 
@@ -47,7 +50,7 @@ jobs:
           fi
 
   coverage:
-    name: Core coverage gate
+    name: Coverage gates
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -56,21 +59,10 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential cmake ninja-build lcov gcovr
+          sudo apt-get install -y build-essential cmake ninja-build python3
 
-      - name: Build, test, and gate coverage
-        run: BANAL_COVERAGE_MIN=85 ./scripts/coverage.sh
-
-      - name: Upload coverage reports
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: core-coverage
-          path: |
-            coverage.txt
-            coverage-summary.json
-            coverage-report/
-          if-no-files-found: warn
+      - name: Run coverage gates
+        run: ./scripts/coverage.sh build-coverage
 
   vulkan-lavapipe:
     name: Vulkan / Lavapipe (future self-hosted)

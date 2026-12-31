@@ -1,54 +1,37 @@
 #!/usr/bin/env bash
-# Build and test with gcov instrumentation, then gate line coverage on the
-# engine core. gcovr 7+ is used for report generation and the failure threshold.
+# Build with GCC coverage instrumentation, run the full null-backend ctest suite,
+# then enforce line/function coverage gates for production source only.
 set -euo pipefail
 
-root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-cd "$root"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+BUILD="${1:-${BUILD_COVERAGE_DIR:-$ROOT/build-coverage}}"
 
-build_dir="${BANAL_COVERAGE_BUILD_DIR:-build-cov}"
-min_line_coverage="${BANAL_COVERAGE_MIN:-85}"
-gcov_executable="${GCOV_EXECUTABLE:-gcov}"
+LINE_COVERAGE_MIN="${LINE_COVERAGE_MIN:-80}"
+FUNCTION_COVERAGE_MIN="${FUNCTION_COVERAGE_MIN:-80}"
+BRANCH_COVERAGE_MIN="${BRANCH_COVERAGE_MIN:-40}"
 
-if ! command -v gcovr >/dev/null 2>&1; then
-  echo "gcovr is required. Install it with 'pip install gcovr' or set PATH." >&2
-  exit 127
+if [[ -n "${DEV_ENV:-}" ]]; then
+  # shellcheck disable=SC1090
+  source "$DEV_ENV"
+elif [[ -f "$HOME/dev-env.sh" ]]; then
+  # shellcheck disable=SC1090
+  source "$HOME/dev-env.sh"
 fi
-if ! command -v "$gcov_executable" >/dev/null 2>&1; then
-  echo "gcov executable '$gcov_executable' was not found; set GCOV_EXECUTABLE to match the compiler." >&2
-  exit 127
-fi
 
-cmake -S . -B "$build_dir" -G Ninja \
+cmake -S "$ROOT" -B "$BUILD" -G Ninja \
   -DCMAKE_BUILD_TYPE=Debug \
   -DBS_RENDERER_VULKAN=OFF \
-  -DBS_ENABLE_COVERAGE=ON
+  -DBS_ENABLE_COVERAGE=ON \
+  -DCMAKE_CXX_FLAGS="--coverage -Og -g" \
+  -DCMAKE_EXE_LINKER_FLAGS="--coverage"
 
-cmake --build "$build_dir" -j"$(nproc)"
-ctest --test-dir "$build_dir" --output-on-failure
+cmake --build "$BUILD" -j"$(nproc)"
+ctest --test-dir "$BUILD" --output-on-failure
 
-mkdir -p "$root/coverage-report"
-
-set +e
-gcovr \
-  --root "$root" \
-  --filter '^src/banal/core/' \
-  --exclude 'third_party/' \
-  --exclude 'tests/' \
-  --gcov-executable "$gcov_executable" \
-  --exclude-unreachable-branches \
-  --exclude-throw-branches \
-  --txt "$root/coverage.txt" \
-  --html-details "$root/coverage-report/index.html" \
-  --json-summary "$root/coverage-summary.json" \
-  --print-summary \
-  --fail-under-line "$min_line_coverage"
-status=$?
-set -e
-
-if [ "$status" -ne 0 ]; then
-  echo "Core line coverage is below ${min_line_coverage}% - failing CI" >&2
-  exit "$status"
-fi
-
-echo "Core line coverage meets the ${min_line_coverage}% threshold"
+python3 "$ROOT/scripts/coverage_report.py" \
+  --build-root "$BUILD" \
+  --source-root "$ROOT/src/banal" \
+  --gcov "${GCOV:-gcov}" \
+  --line-min "$LINE_COVERAGE_MIN" \
+  --function-min "$FUNCTION_COVERAGE_MIN" \
+  --branch-min "$BRANCH_COVERAGE_MIN"

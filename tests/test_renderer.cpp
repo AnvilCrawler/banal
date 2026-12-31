@@ -8,7 +8,13 @@
 #include "test_harness.hpp"
 
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <utility>
+#include <vector>
 
 using namespace banal;
 using namespace banal::rhi;
@@ -43,6 +49,50 @@ MakeRenderTarget(std::shared_ptr<IDevice> dev, u32 w, u32 h, Format fmt, Color c
 inline u8 ToByte(f32 c) {
     const f32 cl = std::min<f32>(1.0f, std::max<f32>(0.0f, c));
     return static_cast<u8>(cl * 255.0f + 0.5f);
+}
+
+const char* GoldenDirectory() {
+#ifdef BANAL_TEST_GOLDEN_DIR
+    return BANAL_TEST_GOLDEN_DIR;
+#else
+    return "tests/golden";
+#endif
+}
+
+bool UpdateGoldensRequested() {
+    const char* value = std::getenv("BS_RENDERER_UPDATE_GOLDENS");
+    return value != nullptr && *value != '\0' && std::strcmp(value, "0") != 0;
+}
+
+void SaveGoldenBytes(const char* name, const unsigned char* bytes, std::size_t size) {
+    std::filesystem::path dir(GoldenDirectory());
+    std::filesystem::create_directories(dir);
+    const std::filesystem::path path = dir / name;
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out.write(reinterpret_cast<const char*>(bytes), static_cast<std::streamsize>(size));
+}
+
+bool LoadGoldenBytes(const char* name, std::vector<u8>& out) {
+    std::string path(GoldenDirectory());
+    path += '/';
+    path += name;
+    std::ifstream in(path, std::ios::binary | std::ios::ate);
+    if (!in) return false;
+    const std::streamoff size = in.tellg();
+    if (size <= 0) return false;
+    in.seekg(0);
+    out.resize(static_cast<std::size_t>(size));
+    return static_cast<bool>(in.read(
+        reinterpret_cast<char*>(out.data()), static_cast<std::streamsize>(size)));
+}
+
+u32 MaxByteDifference(const unsigned char* a, const unsigned char* b, std::size_t size) {
+    u32 maxDiff = 0;
+    for (std::size_t i = 0; i < size; ++i) {
+        const int diff = a[i] > b[i] ? a[i] - b[i] : b[i] - a[i];
+        if (static_cast<u32>(diff) > maxDiff) maxDiff = static_cast<u32>(diff);
+    }
+    return maxDiff;
 }
 
 // The shared golden-triangle scene: a large triangle covering the whole target,
@@ -121,6 +171,16 @@ BS_TEST_CASE(ClearRenderTargetFillsFramebuffer) {
         BS_CHECK_EQ(fb[i + 1], g);
         BS_CHECK_EQ(fb[i + 2], b);
         BS_CHECK_EQ(fb[i + 3], a);
+    }
+
+    if (UpdateGoldensRequested()) {
+        SaveGoldenBytes("null_clear.bin", fb.data(), fb.size());
+    }
+    std::vector<u8> golden;
+    BS_CHECK(LoadGoldenBytes("null_clear.bin", golden));
+    BS_CHECK_EQ(golden.size(), fb.size());
+    if (golden.size() == fb.size()) {
+        BS_CHECK_EQ(MaxByteDifference(golden.data(), fb.data(), fb.size()), 0u);
     }
 }
 
@@ -264,6 +324,16 @@ BS_TEST_CASE(NullShaderMaterialTriangleGolden) {
     // The clear still shows at a corner the triangle does not reach... it does
     // reach everywhere here, so verify the alpha channel of a covered pixel instead.
     BS_CHECK_EQ(fb[off + 3], ToByte(1.0f));
+
+    if (UpdateGoldensRequested()) {
+        SaveGoldenBytes("null_triangle.bin", fb.data(), fb.size());
+    }
+    std::vector<u8> golden;
+    BS_CHECK(LoadGoldenBytes("null_triangle.bin", golden));
+    BS_CHECK_EQ(golden.size(), fb.size());
+    if (golden.size() == fb.size()) {
+        BS_CHECK_EQ(MaxByteDifference(golden.data(), fb.data(), fb.size()), 0u);
+    }
 }
 
 #ifdef BS_RENDERER_HAS_VULKAN
@@ -367,7 +437,8 @@ BS_TEST_CASE(VulkanShaderPipelineTriangleGolden) {
     pd.fragmentShader = &fs;
     pd.renderTargetFormat = Format::RGBA8_UNORM;
     gt.mesh.pipeline = dev->CreateGraphicsPipeline(pd);
-    if (gt.mesh.pipeline == nullptr) return;  // pipeline creation not functional in this environment
+    BS_CHECK(gt.mesh.pipeline != nullptr);
+    if (gt.mesh.pipeline == nullptr) return;
 
     DrawCommand d;
     d.mesh = &gt.mesh;
@@ -403,5 +474,53 @@ BS_TEST_CASE(VulkanShaderPipelineTriangleGolden) {
     BS_CHECK_EQ(fb[off + 1], eg);
     BS_CHECK_EQ(fb[off + 2], eb);
     BS_CHECK_EQ(fb[off + 3], ea);
+
+    // Full-frame comparison against the Null CPU rasterizer catches coordinate
+    // or interpolation differences a single centre sample cannot.
+    GoldenTriangle cpuGt;
+    auto cpuDev = CreateNullDevice();
+    auto [cpuRes, cpuRtv] = MakeRenderTarget(cpuDev, w, h, Format::RGBA8_UNORM,
+                                             {0.0f, 0.0f, 0.0f, 1.0f});
+    BS_CHECK(cpuRes != nullptr);
+    BS_CHECK(cpuRtv != nullptr);
+    cpuGt.mesh.vertexBuffer = cpuDev->CreateBuffer(cpuGt.mesh.vertices.data(),
+                                                   cpuGt.mesh.vertices.size() * sizeof(Vertex));
+    BS_CHECK(cpuGt.mesh.vertexBuffer != nullptr);
+    PipelineDesc cpuPd;
+    cpuPd.renderTargetFormat = Format::RGBA8_UNORM;
+    cpuGt.mesh.pipeline = cpuDev->CreateGraphicsPipeline(cpuPd);
+    BS_CHECK(cpuGt.mesh.pipeline != nullptr);
+
+    DrawCommand cd;
+    cd.mesh = &cpuGt.mesh;
+    cd.material = &cpuGt.material;
+    cd.vertexCount = cpuGt.mesh.VertexCount();
+    cd.indexed = false;
+
+    Pass cpuPass;
+    cpuPass.name = "golden_cpu";
+    cpuPass.clearColor = {0.0f, 0.0f, 0.0f, 1.0f};
+    cpuPass.renderTargets.push_back(cpuRtv.get());
+    cpuPass.AddDraw(cd);
+
+    PassList cpuList;
+    cpuList.Add(cpuPass);
+
+    Renderer cpuRenderer(cpuDev, cfg);
+    cpuRenderer.Render(cpuList);
+    BS_CHECK_EQ(cpuRenderer.GetDrawCalls(), 1u);
+
+    const auto& cpuFb = cpuRenderer.GetFramebuffer();
+    BS_CHECK_EQ(cpuFb.size(), fb.size());
+    if (cpuFb.size() == fb.size()) {
+        BS_CHECK(MaxByteDifference(fb.data(), cpuFb.data(), fb.size()) <= 8u);
+    }
+
+    std::vector<u8> golden;
+    BS_CHECK(LoadGoldenBytes("null_triangle.bin", golden));
+    BS_CHECK_EQ(golden.size(), fb.size());
+    if (golden.size() == fb.size()) {
+        BS_CHECK(MaxByteDifference(fb.data(), golden.data(), fb.size()) <= 8u);
+    }
 }
 #endif

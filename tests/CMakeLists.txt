@@ -114,6 +114,8 @@ add_executable(banal_renderer_tests
     test_renderer.cpp
 )
 target_include_directories(banal_renderer_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_compile_definitions(banal_renderer_tests PRIVATE
+    BANAL_TEST_GOLDEN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/golden")
 target_link_libraries(banal_renderer_tests PRIVATE banalrenderer)
 
 add_test(NAME renderer COMMAND banal_renderer_tests)
@@ -163,6 +165,17 @@ target_compile_definitions(banal_export_macos_tests PRIVATE
 
 add_test(NAME export_macos COMMAND banal_export_macos_tests)
 
+add_executable(banal_feature_tests
+    test_main.cpp
+    test_feature.cpp
+)
+target_include_directories(banal_feature_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(banal_feature_tests PRIVATE banalrpc banalecs banal_export)
+target_compile_definitions(banal_feature_tests PRIVATE
+    BS_FEATURE_TEST_RUNTIME="$<TARGET_FILE:banalRuntime>")
+
+add_test(NAME feature COMMAND banal_feature_tests)
+
 foreach(banal_test_target IN ITEMS
         banal_core_tests
         banal_asset_tests
@@ -174,6 +187,7 @@ foreach(banal_test_target IN ITEMS
         banal_renderer_tests
         banal_rpc_tests
         banal_export_tests
-        banal_export_macos_tests)
+        banal_export_macos_tests
+        banal_feature_tests)
   target_link_libraries(${banal_test_target} PRIVATE banal_doctest)
 endforeach()
