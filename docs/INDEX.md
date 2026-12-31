@@ -11,20 +11,20 @@ wired, implementation pending its milestone. **Pending** = not started.
 | 03 | Core systems: types, logging, asserts, memory, app/event, time, reflection, serialization | **done + tested** | `src/banal/core/` |
 | 04 | Asset system (UUID, .meta, cache, pak) | **done + tested** | `src/banal/asset/` |
 | 05 | ECS + scene (EnTT, 25 components, prefabs) | **done + tested** | `src/banal/ecs/` |
-| 06 | Renderer (NVRHI/Vulkan, forward+, IBL, shadows, GTAO, HDR) | pending | `src/banal/renderer/` |
-| 07 | Physics (Jolt, sync, character controller) | scaffold | `src/banal/physics/` |
-| 08 | Audio (miniaudio) | scaffold | `src/banal/audio/` |
-| 09 | Scripting (Lua 5.4 + sol2) | scaffold | `src/banal/scripting/` |
+| 06 | Renderer (NVRHI/Vulkan, forward+, IBL, shadows, GTAO, HDR) | partial (null + Vulkan clear/readback validated; shader/draw pipeline pending) | `src/banal/renderer/` |
+| 07 | Physics (Jolt, sync, character controller) | **done + tested** | `src/banal/physics/` |
+| 08 | Audio (miniaudio) | **done + tested** | `src/banal/audio/` |
+| 09 | Scripting (Lua 5.4 + sol2) | **done + tested** | `src/banal/scripting/` |
 | 10 | Editor (ImGui, undo, play mode) | scaffold | `src/banal/editor/` |
-| 11 | Agent control (JSON-RPC, banalctl, MCP) | scaffold | `src/banal/rpc/` |
-| 12 | Export & packaging | pending | `docs/` + export step pending |
-| 13 | Testing strategy, CI, goldens, coverage gates | partial (harness + core tests) | `tests/` |
+| 11 | Agent control (JSON-RPC, banalctl, MCP) | partial (34/110 commands + tests) | `src/banal/rpc/` |
+| 12 | Export & packaging | partial (Linux/pak/runtime smoke done; macOS packaging pending) | `src/banal/export/`, `src/export-app/` |
+| 13 | Testing strategy, CI, goldens, coverage gates | partial (harness, ctest, CI workflow) | `tests/`, `.github/workflows/ci.yml` |
 | 14 | Code style | done | `.clang-format`, `.clang-tidy`, `.editorconfig` |
 | 15 | AGENTS.md + skills | done | `AGENTS.md` |
-| 16 | Phased plan M0–M17 | referenced | `docs/` |
-| 17 | Open questions | referenced | `docs/` |
-| 18 | Glossary | referenced | `docs/` |
-| 19 | Decisions & rationale | referenced | `docs/` |
+| 16 | Phased plan M0–M17 | tracked | `PLAN.md` |
+| 17 | Open questions | documented | `docs/OpenQuestions.md` |
+| 18 | Glossary | documented | `docs/Glossary.md` |
+| 19 | Decisions & rationale | documented | `docs/DecisionsAndRationale.md` |
 | 20 | Editor UI/UX | pending | `docs/` |
 
 ## Notes

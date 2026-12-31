@@ -2,7 +2,7 @@
 
 **Spec:** DESIGN.md (Banal Design Specification v0.2, index)
 **Branch:** `main` · **License:** MIT · **Repo:** AnvilCrawler/banal
-**Last updated:** 2026-12-30
+**Last updated:** 2026-12-31
 
 This plan maps the phased implementation plan (M0–M17) from the spec to the
 repository. Each milestone has a deliverable, acceptance criteria, and the tests
@@ -52,19 +52,19 @@ that must pass. Status is updated as work completes.
 
 ### M5 — Physics
 - **Spec:** Ch 07 (Jolt, components, ECS sync, character controller, queries)
-- **Status:** 📦 scaffold
+- **Status:** ✅ done + tested
 - **Deliverable:** `src/banal/physics/` with Jolt world, `Transform`+`RigidBody`+`Collider` sync
 - **Acceptance:** fixed 60 Hz step, deterministic simulation, contact callbacks
 
 ### M6 — Audio
 - **Spec:** Ch 08 (miniaudio, engine, VFS, sources, listener, groups, one-shot pool)
-- **Status:** 📦 scaffold
+- **Status:** ✅ done + tested
 - **Deliverable:** `src/banal/audio/` with `ma_engine` hook, null backend for tests
 - **Acceptance:** source play/stop, listener position, group mix
 
 ### M7 — Scripting
 - **Spec:** Ch 09 (Lua 5.4 + sol2, class-table per entity, sandbox, hot reload)
-- **Status:** 📦 scaffold
+- **Status:** ✅ done + tested
 - **Deliverable:** `src/banal/scripting/` with Lua state, API bindings, coverage gate
 - **Acceptance:** script runs, hot reload preserves state, API coverage ≥ 90%
 
@@ -82,13 +82,13 @@ that must pass. Status is updated as work completes.
 
 ### M10 — Export & packaging
 - **Spec:** Ch 12 (validate → collect → cook → pak → platform layout → smoke test)
-- **Status:** ⬜ pending
-- **Deliverable:** export script, zstd `.pak`, `.app` layout (macOS MoltenVK)
-- **Acceptance:** one-command export, headless smoke test passes
+- **Status:** 🟡 Linux/headless path complete; macOS `.app` + MoltenVK packaging pending
+- **Deliverable:** `banalExport`, deterministic zstd/plain `.bpak`, manifest/run scripts, copied `banalRuntime` smoke path; macOS layout remains platform-specific
+- **Acceptance:** one-command export, deterministic archive/manifest, `.bpak` round-trip, and `banalRuntime --pak` load smoke test — all validated on Linux
 
 ### M11 — Testing strategy, CI, goldens, coverage gates
 - **Spec:** Ch 13 (doctest, 5 test layers, FeatureTest, coverage gates, CI)
-- **Status:** 📝 partial (harness + core tests)
+- **Status:** 📝 partial (all current ctest layers wired + GitHub Actions workflow; FeatureTest, goldens and coverage gates remain)
 - **Deliverable:** test layers, FeatureTest project, CI workflow, coverage gates
 - **Acceptance:** ctest all layers, coverage gates met, CI green
 
@@ -111,33 +111,39 @@ that must pass. Status is updated as work completes.
 
 ### M15 — Open questions
 - **Spec:** Ch 17 (open questions with defaults)
-- **Status:** ⬜ pending
-- **Deliverable:** OpenQuestions.md with owner decisions
-- **Acceptance:** all open questions have a default recorded
+- **Status:** ✅ documented (`docs/OpenQuestions.md`)
+- **Deliverable:** `docs/OpenQuestions.md`
+- **Acceptance:** all open questions and implied risks recorded with owner, recommended default, rationale, status, and spec reference
 
 ### M16 — Glossary
 - **Spec:** Ch 18 (engine terms, alphabetical)
-- **Status:** ⬜ pending
-- **Deliverable:** Glossary.md
-- **Acceptance:** every term defined with link to spec
+- **Status:** ✅ documented (`docs/Glossary.md`)
+- **Deliverable:** `docs/Glossary.md`
+- **Acceptance:** every required engine term defined alphabetically with implementation/spec reference
 
 ### M17 — Decisions & rationale
 - **Spec:** Ch 19 (decisions, alternatives, reasons, consequences)
-- **Status:** ⬜ pending
-- **Deliverable:** DecisionsAndRationale.md
-- **Acceptance:** every significant decision documented
+- **Status:** ✅ documented (`docs/DecisionsAndRationale.md`)
+- **Deliverable:** `docs/DecisionsAndRationale.md`
+- **Acceptance:** significant decisions expanded with alternatives, reasons, consequences, implementation location, and current status
 
 ## Next up
 
-**M9 scaffold is complete**: JSON-RPC/HTTP server, token auth, shared command
-registry, `banalctl`, MCP stdio, MCP tool schema generation, and 34 tested
-default commands. Full build and ctest are green (9/9, including `rpc`). The
-next M9 step is completing the remaining command families required by the
-110-command spec: asset, prefab, script, physics, audio, input, screenshots,
-and export.
+**M10 Linux export path is complete**: `banalExport` validates and collects a
+project, writes a deterministic `.bpak`, manifest and run scripts, copies the
+runtime, verifies the archive round-trip, and launches `banalRuntime --pak` as a
+packaged smoke test. Full build and ctest are green (11/11, including `export`
+and `export_runtime_smoke`).
 
-After M4/M9 are complete: M8 (Editor), M10 (Export), M15 (Open
-questions), M16 (Glossary), M17 (Decisions & rationale) are still ⬜ pending.
+Remaining roadmap work:
+
+1. **M4 renderer:** shader compilation, mesh/material submission, draw execution,
+   then forward+ lighting and golden frames on Lavapipe.
+2. **M9 agent control:** remaining 76 specified command families.
+3. **M8 editor:** real ImGui docking, inspector, hierarchy, undoable commands, and
+   play mode UI.
+4. **M10 macOS packaging:** `.app` layout and MoltenVK/runtime bundling.
+5. **M11 testing:** doctest migration, FeatureTest, golden images, coverage gates.
 
 ## Progress log
 
@@ -154,6 +160,9 @@ questions), M16 (Glossary), M17 (Decisions & rationale) are still ⬜ pending.
 | 2026-12-30 | M9 | 📦 scaffold complete — banalrpc (JSON-RPC/HTTP server, token auth, RPC/HTTP/MCP/CLI front-ends, shared command registry, 34 default commands). RPC IDs are exposed 1-based so JSON callers can use 0 as "missing" while raw EnTT IDs remain internal. 23/23 RPC cases (86 checks), MCP `tools/list` smoke-tested, full ctest 9/9. Remaining M9 command families deferred. |
 | 2026-12-30 | M4 environment | ✅ rootless build/test host established in `open_terminal`: `. ~/dev-env.sh` enables GCC 14.2.0, CMake 3.31.6, Ninja 1.12.1, Vulkan SDK 1.4.370.0, and Mesa Lavapipe CPU driver. A full CMake+Ninja C/C++ smoke build and `vulkaninfo` passed. This unblocks the real Vulkan renderer increment. |
 | 2026-12-30 | M4 Vulkan increment | ✅ real `VulkanDevice` + command-buffer clear/readback validated headless on Lavapipe. Built with `-DBS_RENDERER_VULKAN=ON`; renderer suite 7/7 cases (152 checks), including `VulkanBackendClearsAndReadsBackColorTarget`. |
+| 2026-12-31 | M10 | ✅ Linux export pipeline complete: `banal_export`, `banalExport`, deterministic `.bpak` + manifest/run scripts, copied runtime, `.bpak` round-trip, and `banalRuntime --pak` smoke path. `banal_export_tests` verifies pak entries/content and byte-identical re-export; full `ctest` 11/11. |
+| 2026-12-31 | M11 | 📝 GitHub Actions workflow added for null-backend build, full `ctest`, renderer suite, and runtime/editor symbol isolation. FeatureTest, doctest migration, goldens, and coverage gates remain. |
+| 2026-12-31 | M15–M17 | ✅ documentation deliverables recorded: `docs/OpenQuestions.md`, `docs/Glossary.md`, and `docs/DecisionsAndRationale.md`; `docs/INDEX.md` and roadmap statuses synchronized. |
 
 ## Development environment
 
