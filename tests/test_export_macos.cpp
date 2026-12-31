@@ -103,7 +103,7 @@ BS_TEST_CASE(macOS_bundle_layout_and_metadata) {
 
     const fs::path bundle = fs::path{a.outputPath};
     const fs::path contents = bundle / "Contents";
-    BS_CHECK(fs::exists(bundle / ".app") || fs::is_directory(bundle));
+    BS_CHECK(fs::exists(contents));
     BS_CHECK(fs::is_directory(bundle));
 
     // Info.plist: present, well-formed enough to contain the required keys.

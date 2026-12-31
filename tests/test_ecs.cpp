@@ -322,7 +322,9 @@ BS_TEST_CASE(HierarchyAndWorldTransforms) {
     scene.SetParent(c2, parent);
     const std::vector<Entity> children = scene.GetChildren(parent);
     BS_CHECK_EQ(children.size(), static_cast<std::size_t>(3));
-    BS_CHECK(children[0] == child && children[1] == c1 && children[2] == c2);
+    BS_CHECK(children[0] == child);
+    BS_CHECK(children[1] == c1);
+    BS_CHECK(children[2] == c2);
 
     Transform parentLocal{};
     parentLocal.position = Vec3{10.0f, 0.0f, 0.0f};

@@ -1,5 +1,6 @@
-# Tests (spec 13). Uses a minimal dependency-free harness here; CI swaps in
-# doctest. The core test target builds with only a C++20 compiler.
+# Tests (spec 13). doctest is the test framework; each ctest binary gets the
+# pinned vendored header through the shared banal_doctest INTERFACE target.
+banal_provide_doctest()
 add_executable(banal_core_tests
     test_main.cpp
     test_core.cpp
@@ -161,3 +162,18 @@ target_compile_definitions(banal_export_macos_tests PRIVATE
     BANAL_EXPORT_MACOS_TEST_DIR="${CMAKE_CURRENT_BINARY_DIR}/banal_export_macos_test")
 
 add_test(NAME export_macos COMMAND banal_export_macos_tests)
+
+foreach(banal_test_target IN ITEMS
+        banal_core_tests
+        banal_asset_tests
+        banal_ecs_tests
+        banal_audio_tests
+        banal_scripting_tests
+        banal_physics_tests
+        banal_editor_tests
+        banal_renderer_tests
+        banal_rpc_tests
+        banal_export_tests
+        banal_export_macos_tests)
+  target_link_libraries(${banal_test_target} PRIVATE banal_doctest)
+endforeach()
