@@ -24,7 +24,13 @@ public:
     // Stop playing and discard the clone. The edit scene is untouched.
     void StopPlay();
 
+    // Pause/resume play without discarding the play clone. The edit scene is
+    // still protected while paused.
+    bool PausePlay();
+    bool ResumePlay();
+
     bool IsPlaying() const { return m_playing; }
+    bool IsPaused() const { return m_paused; }
 
     // Advance the play scene by one fixed timestep, or by `count` frames.
     void Step(f32 deltaTime);
@@ -47,6 +53,7 @@ public:
 
 private:
     bool m_playing = false;
+    bool m_paused = false;
     u64 m_frameCount = 0;
     banal::Ref<ecs::Scene> m_playScene;
     std::string m_editSnapshot; // SaveToString of the edit scene at StartPlay

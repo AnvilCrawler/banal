@@ -34,6 +34,10 @@ BS_TEST_CASE(CommandErrorStringifies) {
     BS_CHECK(std::string(CommandErrorToString(CommandError::NotInEditMode)) == "not-in-edit-mode");
     BS_CHECK(std::string(CommandErrorToString(CommandError::AlreadyInPlayMode)) == "already-in-play-mode");
     BS_CHECK(std::string(CommandErrorToString(CommandError::SceneUnavailable)) == "scene-unavailable");
+    BS_CHECK(std::string(CommandErrorToString(CommandError::TransactionActive)) == "transaction-active");
+    BS_CHECK(std::string(CommandErrorToString(CommandError::TransactionNotActive)) ==
+             "transaction-not-active");
+    BS_CHECK(std::string(CommandErrorToString(CommandError::TransactionFailed)) == "transaction-failed");
     BS_CHECK(std::string(CommandErrorToString(CommandError::Unknown)) == "unknown");
 }
 
@@ -334,4 +338,122 @@ BS_TEST_CASE(FailedCommandsNotRecorded) {
     BS_CHECK(surface->CreateEntity("") == CommandError::InvalidParameter);
     BS_CHECK(surface->CanUndo() == false);
     BS_CHECK(surface->CanRedo() == false);
+}
+
+BS_TEST_CASE(TransactionUndoesAsOneUnit) {
+    auto surface = MakeSurface();
+    BS_CHECK(surface->BeginTransaction("Build pair") == CommandError::None);
+    BS_CHECK(surface->CreateEntity("A") == CommandError::None);
+    BS_CHECK(surface->CreateEntity("B") == CommandError::None);
+    BS_CHECK(surface->InTransaction() == true);
+    BS_CHECK(surface->CommitTransaction() == CommandError::None);
+    BS_CHECK(surface->InTransaction() == false);
+
+    BS_CHECK(surface->Scene().GetEntityCount() == 2);
+    BS_CHECK(surface->UndoDepth() == 1);
+
+    BS_CHECK(surface->Undo() == CommandError::None);
+    BS_CHECK(surface->Scene().GetEntityCount() == 0);
+    BS_CHECK(surface->CanUndo() == false);
+
+    BS_CHECK(surface->Redo() == CommandError::None);
+    BS_CHECK(surface->Scene().GetEntityCount() == 2);
+    BS_CHECK(surface->CanRedo() == false);
+}
+
+BS_TEST_CASE(FailedCommandRollsBackTransaction) {
+    auto surface = MakeSurface();
+    BS_CHECK(surface->BeginTransaction("Build") == CommandError::None);
+    BS_CHECK(surface->CreateEntity("Valid") == CommandError::None);
+    BS_CHECK(surface->CreateEntity("") == CommandError::InvalidParameter);
+
+    BS_CHECK(surface->InTransaction() == false);
+    BS_CHECK(surface->Scene().GetEntityCount() == 0);
+    BS_CHECK(surface->CanUndo() == false);
+    BS_CHECK(surface->CanRedo() == false);
+}
+
+BS_TEST_CASE(AbortTransactionDiscardsWork) {
+    auto surface = MakeSurface();
+    BS_CHECK(surface->BeginTransaction("Temporary") == CommandError::None);
+    BS_CHECK(surface->CreateEntity("Discard") == CommandError::None);
+    BS_CHECK(surface->AbortTransaction() == CommandError::None);
+
+    BS_CHECK(surface->Scene().GetEntityCount() == 0);
+    BS_CHECK(surface->CanUndo() == false);
+    BS_CHECK(surface->CanRedo() == false);
+}
+
+BS_TEST_CASE(NestedTransactionsCommitIntoParent) {
+    auto surface = MakeSurface();
+    BS_CHECK(surface->BeginTransaction("Outer") == CommandError::None);
+    BS_CHECK(surface->CreateEntity("Root") == CommandError::None);
+    BS_CHECK(surface->BeginTransaction("Inner") == CommandError::None);
+    BS_CHECK(surface->CreateEntity("Child") == CommandError::None);
+    BS_CHECK(surface->CommitTransaction() == CommandError::None);
+    BS_CHECK(surface->TransactionDepth() == 1);
+    BS_CHECK(surface->CommitTransaction() == CommandError::None);
+
+    BS_CHECK(surface->Scene().GetEntityCount() == 2);
+    BS_CHECK(surface->UndoDepth() == 1);
+    BS_CHECK(surface->Undo() == CommandError::None);
+    BS_CHECK(surface->Scene().GetEntityCount() == 0);
+}
+
+BS_TEST_CASE(HistoryDepthIsBounded) {
+    auto surface = MakeSurface();
+    surface->SetHistoryLimit(2);
+    BS_CHECK(surface->HistoryLimit() == 2);
+
+    for (int i = 0; i < 4; ++i) {
+        BS_CHECK(surface->CreateEntity("E") == CommandError::None);
+    }
+    BS_CHECK(surface->Scene().GetEntityCount() == 4);
+    BS_CHECK(surface->UndoDepth() == 2);
+
+    BS_CHECK(surface->Undo() == CommandError::None);
+    BS_CHECK(surface->Undo() == CommandError::None);
+    BS_CHECK(surface->Scene().GetEntityCount() == 2);
+    BS_CHECK(surface->CanUndo() == false);
+
+    BS_CHECK(surface->RedoDepth() == 2);
+    BS_CHECK(surface->CreateEntity("New") == CommandError::None);
+    BS_CHECK(surface->RedoDepth() == 0);
+}
+
+BS_TEST_CASE(PlayPauseResumeIsolatesFrames) {
+    auto surface = MakeSurface();
+    BS_CHECK(surface->CreateEntity("E") == CommandError::None);
+    Entity editEntity = surface->Scene().GetEntities()[0];
+    BS_CHECK(surface->SetComponentFieldValue(editEntity, "Name", "value", Json(std::string("Before"))) ==
+             CommandError::None);
+
+    BS_CHECK(surface->StartPlay() == true);
+    surface->PlayFrames(2, 0.016f);
+    BS_CHECK(surface->PlayFrameCount() == 2);
+
+    BS_CHECK(surface->PausePlay() == true);
+    BS_CHECK(surface->IsPlaying() == true);
+    BS_CHECK(surface->IsPaused() == true);
+    surface->PlayFrames(3, 0.016f);
+    BS_CHECK(surface->PlayFrameCount() == 2);
+
+    Entity playEntity = surface->PlayScene().GetEntities()[0];
+    BS_CHECK(surface->PlayScene().GetComponentField(playEntity, "Name", "value").asString() ==
+             std::string("Before"));
+    surface->PlayScene().SetComponentField(playEntity, "Name", "value", Json(std::string("DuringPlay")));
+    BS_CHECK(surface->PlayIsolationIntact());
+
+    BS_CHECK(surface->CreateEntity("ShouldBeBlocked") == CommandError::AlreadyInPlayMode);
+
+    BS_CHECK(surface->ResumePlay() == true);
+    BS_CHECK(surface->IsPaused() == false);
+    surface->PlayFrames(2, 0.016f);
+    BS_CHECK(surface->PlayFrameCount() == 4);
+
+    surface->StopPlay();
+    BS_CHECK(surface->IsPlaying() == false);
+    BS_CHECK(surface->Scene().GetComponentField(editEntity, "Name", "value").asString() ==
+             std::string("Before"));
+    BS_CHECK(surface->Scene().GetEntityCount() == 1);
 }

@@ -1,12 +1,14 @@
 #pragma once
-// banal/editor/EditorHistory.hpp — the undo/redo stack (spec 10).
+// banal/editor/EditorHistory.hpp — the bounded undo/redo stack (spec 10).
 //
 // Commands are owned here as unique_ptrs. A successful Execute is pushed onto
 // the undo stack (and the redo stack is cleared); Undo moves it to the redo
 // stack and Redo moves it back. A command that fails Execute is dropped, so the
-// stacks only ever hold commands that actually changed the scene.
+// stacks only ever hold commands that actually changed the scene. History depth
+// is bounded to keep long editor sessions from retaining unbounded scene state.
 #include <banal/editor/EditorCommand.hpp>
 
+#include <cstddef>
 #include <memory>
 #include <vector>
 
@@ -14,21 +16,45 @@ namespace banal::editor {
 
 class EditorHistory {
 public:
+    static constexpr std::size_t DefaultMaxDepth = 128;
+
+    explicit EditorHistory(std::size_t maxDepth = DefaultMaxDepth) : m_maxDepth(maxDepth) {}
+
     // Run a command and, on success, record it for undo (clearing redo). The
     // command's own error is returned so the caller can report it.
     CommandError Push(std::unique_ptr<EditorCommand> command) {
+        if (!command) {
+            return CommandError::InvalidParameter;
+        }
         CommandError error = command->Execute();
         if (error == CommandError::None) {
-            m_redo.clear();
-            m_undo.push_back(std::move(command));
+            Record(std::move(command));
         }
         return error;
+    }
+
+    // Record a command whose side effects have already run, e.g. the composite
+    // produced by committing a transaction. This deliberately does not execute
+    // it again.
+    CommandError RecordExecuted(std::unique_ptr<EditorCommand> command) {
+        if (!command) {
+            return CommandError::InvalidParameter;
+        }
+        Record(std::move(command));
+        return CommandError::None;
     }
 
     bool CanUndo() const { return !m_undo.empty(); }
     bool CanRedo() const { return !m_redo.empty(); }
     std::size_t UndoDepth() const { return m_undo.size(); }
     std::size_t RedoDepth() const { return m_redo.size(); }
+    std::size_t MaxDepth() const { return m_maxDepth; }
+
+    void SetMaxDepth(std::size_t maxDepth) {
+        m_maxDepth = maxDepth;
+        Trim(m_undo);
+        Trim(m_redo);
+    }
 
     // Reverse the last command. Returns CommandError::Unknown when there is
     // nothing to undo; otherwise the command's own undo error (usually None).
@@ -36,11 +62,12 @@ public:
         if (m_undo.empty()) {
             return CommandError::Unknown;
         }
-        std::unique_ptr<EditorCommand>& command = m_undo.back();
+        std::unique_ptr<EditorCommand> command = std::move(m_undo.back());
         CommandError error = command->Undo();
         if (error == CommandError::None) {
-            m_redo.push_back(std::move(command));
             m_undo.pop_back();
+            m_redo.push_back(std::move(command));
+            Trim(m_redo);
         }
         return error;
     }
@@ -50,11 +77,12 @@ public:
         if (m_redo.empty()) {
             return CommandError::Unknown;
         }
-        std::unique_ptr<EditorCommand>& command = m_redo.back();
+        std::unique_ptr<EditorCommand> command = std::move(m_redo.back());
         CommandError error = command->Execute();
         if (error == CommandError::None) {
-            m_undo.push_back(std::move(command));
             m_redo.pop_back();
+            m_undo.push_back(std::move(command));
+            Trim(m_undo);
         }
         return error;
     }
@@ -65,8 +93,21 @@ public:
     }
 
 private:
+    void Record(std::unique_ptr<EditorCommand> command) {
+        m_redo.clear();
+        m_undo.push_back(std::move(command));
+        Trim(m_undo);
+    }
+
+    void Trim(std::vector<std::unique_ptr<EditorCommand>>& stack) {
+        while (stack.size() > m_maxDepth) {
+            stack.erase(stack.begin());
+        }
+    }
+
     std::vector<std::unique_ptr<EditorCommand>> m_undo;
     std::vector<std::unique_ptr<EditorCommand>> m_redo;
+    std::size_t m_maxDepth = DefaultMaxDepth;
 };
 
 } // namespace banal::editor

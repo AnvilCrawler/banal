@@ -13,6 +13,9 @@ const char* CommandErrorToString(CommandError error) {
         case CommandError::NotInEditMode:   return "not-in-edit-mode";
         case CommandError::AlreadyInPlayMode: return "already-in-play-mode";
         case CommandError::SceneUnavailable: return "scene-unavailable";
+        case CommandError::TransactionActive: return "transaction-active";
+        case CommandError::TransactionNotActive: return "transaction-not-active";
+        case CommandError::TransactionFailed: return "transaction-failed";
         case CommandError::Unknown:         return "unknown";
     }
     return "unknown";

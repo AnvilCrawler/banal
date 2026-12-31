@@ -17,8 +17,10 @@
 
 #include <banal/editor/EditorSelection.hpp>
 
+#include <memory>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace banal::editor {
 
@@ -34,6 +36,9 @@ enum class CommandError {
     NotInEditMode,     // an edit was attempted while in play mode
     AlreadyInPlayMode,
     SceneUnavailable,  // there is no scene to operate on
+    TransactionActive,      // an operation conflicts with an open transaction
+    TransactionNotActive,   // a transaction-only operation had no transaction
+    TransactionFailed,      // a transaction could not commit or roll back
     Unknown,           // the command failed for an unclassified reason
 };
 
@@ -65,6 +70,76 @@ public:
 protected:
     void SetError(CommandError error) { m_error = error; }
     CommandError m_error = CommandError::None;
+};
+
+// ===========================================================================
+// Composite / transaction command
+// ===========================================================================
+
+// Runs a group of commands as one undoable unit. If one child fails, the group
+// rolls back every child it already executed and the group records no error
+// state that can later be undone.
+class CompositeCommand : public EditorCommand {
+public:
+    CompositeCommand(std::string name, std::vector<std::unique_ptr<EditorCommand>> commands)
+        : m_name(std::move(name)), m_commands(std::move(commands)) {}
+
+    const char* Name() const override { return m_name.c_str(); }
+    std::string Description() const override {
+        return m_name + " (" + std::to_string(m_commands.size()) + " commands)";
+    }
+
+    CommandError Execute() override {
+        while (m_executed < m_commands.size()) {
+            EditorCommand& command = *m_commands[m_executed];
+            CommandError error = command.Execute();
+            if (error != CommandError::None) {
+                return FailWithRollback(error);
+            }
+            ++m_executed;
+        }
+        SetError(CommandError::None);
+        return CommandError::None;
+    }
+
+    CommandError Undo() override {
+        while (m_executed > 0) {
+            EditorCommand& command = *m_commands[m_executed - 1];
+            CommandError error = command.Undo();
+            if (error != CommandError::None) {
+                SetError(error);
+                return error;
+            }
+            --m_executed;
+        }
+        SetError(CommandError::None);
+        return CommandError::None;
+    }
+
+    // Used by transaction commit: child commands have already executed, so the
+    // composite starts in their completed state without re-running side effects.
+    void MarkCommandsExecuted() { m_executed = m_commands.size(); }
+    std::size_t CommandCount() const { return m_commands.size(); }
+    std::size_t ExecutedCommandCount() const { return m_executed; }
+
+private:
+    CommandError FailWithRollback(CommandError originalError) {
+        CommandError rollbackError = CommandError::None;
+        while (m_executed > 0) {
+            EditorCommand& command = *m_commands[m_executed - 1];
+            CommandError error = command.Undo();
+            if (error != CommandError::None && rollbackError == CommandError::None) {
+                rollbackError = error;
+            }
+            --m_executed;
+        }
+        SetError(rollbackError == CommandError::None ? originalError : rollbackError);
+        return m_error;
+    }
+
+    std::string m_name;
+    std::vector<std::unique_ptr<EditorCommand>> m_commands;
+    std::size_t m_executed = 0;
 };
 
 // ===========================================================================

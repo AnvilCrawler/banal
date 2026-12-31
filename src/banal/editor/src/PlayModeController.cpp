@@ -21,6 +21,7 @@ bool PlayModeController::StartPlay(const banal::Ref<ecs::Scene>& editScene) {
     }
     m_editSnapshot = ecs::SceneSerializer::SaveToString(*editScene);
     m_playing = true;
+    m_paused = false;
     m_frameCount = 0;
     return true;
 }
@@ -32,11 +33,28 @@ void PlayModeController::StopPlay() {
     m_playScene = nullptr;
     m_editSnapshot.clear();
     m_playing = false;
+    m_paused = false;
     m_frameCount = 0;
 }
 
+bool PlayModeController::PausePlay() {
+    if (!m_playing || m_paused) {
+        return false;
+    }
+    m_paused = true;
+    return true;
+}
+
+bool PlayModeController::ResumePlay() {
+    if (!m_playing || !m_paused) {
+        return false;
+    }
+    m_paused = false;
+    return true;
+}
+
 void PlayModeController::Step(f32 deltaTime) {
-    if (!m_playing) {
+    if (!m_playing || m_paused) {
         return;
     }
     m_playScene->Update(deltaTime);

@@ -64,7 +64,19 @@ public:
     bool CanRedo() const { return m_history.CanRedo(); }
     std::size_t UndoDepth() const { return m_history.UndoDepth(); }
     std::size_t RedoDepth() const { return m_history.RedoDepth(); }
+    std::size_t HistoryLimit() const { return m_history.MaxDepth(); }
+    void SetHistoryLimit(std::size_t limit) { m_history.SetMaxDepth(limit); }
     void ClearHistory() { m_history.Clear(); }
+
+    // --- transactions -------------------------------------------------------
+    // Commands executed between Begin and Commit become one undo/redo unit.
+    // A failed command automatically rolls back the current transaction, so a
+    // partially applied group is never recorded.
+    CommandError BeginTransaction(const std::string& name);
+    CommandError CommitTransaction();
+    CommandError AbortTransaction();
+    bool InTransaction() const { return !m_transactions.empty(); }
+    std::size_t TransactionDepth() const { return m_transactions.size(); }
 
     // --- selection ----------------------------------------------------------
     CommandError Select(ecs::Entity entity);
@@ -78,8 +90,11 @@ public:
     // Starts play on a copy of the edit scene. Returns false if already playing
     // or the clone failed. While playing, edit commands are rejected.
     bool StartPlay();
+    bool PausePlay();
+    bool ResumePlay();
     void StopPlay();
     bool IsPlaying() const { return m_play.IsPlaying(); }
+    bool IsPaused() const { return m_play.IsPaused(); }
     ecs::Scene& PlayScene() { return m_play.Scene(); }
     const ecs::Scene& PlayScene() const { return m_play.Scene(); }
     u64 PlayFrameCount() const { return m_play.FrameCount(); }
@@ -104,6 +119,16 @@ private:
     // play mode protects, so it must not be reachable during play.
     bool InEditMode() const { return !m_play.IsPlaying(); }
 
+    struct TransactionContext {
+        std::string name;
+        std::vector<std::unique_ptr<EditorCommand>> commands;
+    };
+
+    CommandError ExecuteDirect(std::unique_ptr<EditorCommand> command);
+    CommandError ExecuteInTransaction(std::unique_ptr<EditorCommand> command);
+    CommandError RollbackTransaction(TransactionContext& transaction);
+    void RefreshPanels();
+
     banal::Ref<ecs::Scene> m_scene;
     EditorHistory m_history;
     EditorSelection m_selection;
@@ -111,6 +136,7 @@ private:
     HierarchyPanel m_hierarchy;
     InspectorPanel m_inspector;
     ConsolePanel m_console;
+    std::vector<TransactionContext> m_transactions;
 };
 
 } // namespace banal::editor
