@@ -13,6 +13,15 @@ void RegisterComponentCommands(CommandRegistry& registry);
 void RegisterPlayCommands(CommandRegistry& registry);
 void RegisterLogCommands(CommandRegistry& registry);
 void RegisterTestCommands(CommandRegistry& registry);
+void RegisterProjectCommands(CommandRegistry& registry);
+void RegisterAssetCommands(CommandRegistry& registry);
+void RegisterPrefabCommands(CommandRegistry& registry);
+void RegisterScriptCommands(CommandRegistry& registry);
+void RegisterPhysicsCommands(CommandRegistry& registry);
+void RegisterAudioCommands(CommandRegistry& registry);
+void RegisterInputCommands(CommandRegistry& registry);
+void RegisterScreenshotCommands(CommandRegistry& registry);
+void RegisterExportCommands(CommandRegistry& registry);
 
 // Registers every command group in a single call. Used by RpcServer and by the
 // CLI/MCP front-ends (which build a bare CommandRegistry).
