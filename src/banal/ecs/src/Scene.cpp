@@ -4,7 +4,7 @@
 #include <banal/ecs/ComponentRegistry.hpp>
 #include <banal/ecs/FileUtil.hpp>
 #include <banal/ecs/Prefab.hpp>
-#include <banal/physics/Transform.hpp>
+#include <banal/core/Transform.hpp>
 
 #include <algorithm>
 #include <utility>
