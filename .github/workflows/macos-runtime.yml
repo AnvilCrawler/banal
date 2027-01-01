@@ -16,7 +16,13 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # The reviewer saw "macOS run cancelled before any steps ran": consecutive
+  # pushes on the same ref superseded each other while the (slow-to-provision)
+  # macOS job was still queued/setting up, so no step ever executed. A
+  # main-branch verification must never be superseded — it is the record of
+  # the export working on the real Apple runtime. Only non-main refs may
+  # cancel in progress.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   macos-build-test-export:
