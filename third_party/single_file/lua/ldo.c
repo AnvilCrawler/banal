@@ -959,7 +959,14 @@ int luaD_pcall (lua_State *L, Pfunc func, void *u,
   status = luaD_rawrunprotected(L, func, u);
   if (l_unlikely(status != LUA_OK)) {  /* an error occurred? */
     L->ci = old_ci;
-    L->allowhook = old_allowhooks;
+    /* banal patch: 'old_allowhooks' is 0 whenever the protected body errored
+     * out of a debug hook (luaD_hook clears allowhook and a throwing hook
+     * longjmps past its own restore). Restoring that 0 leaves the thread
+     * permanently unhookable, so a script that catches a watchdog error with
+     * xpcall/pcall keeps running with no hook at all (external review:
+     * looping xpcall error handlers and pcall self-recursion hung forever).
+     * While a hook is installed, come back hookable. */
+    L->allowhook = (L->hookmask != 0) ? 1 : old_allowhooks;
     status = luaD_closeprotected(L, old_top, status);
     luaD_seterrorobj(L, status, restorestack(L, old_top));
     luaD_shrinkstack(L);   /* restore stack size in case of overflow */

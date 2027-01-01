@@ -119,7 +119,7 @@ ScriptEngine::ScriptEngine() {
     // Installed once, for the main state and every thread created from it. The
     // hook body is gated by m_WatchdogArmed, so only the calls ScriptSystem
     // arms are actually limited (spec 09 watchdog).
-    lua_sethook(L, &ScriptEngine::WatchdogHook, LUA_MASKCOUNT,
+    lua_sethook(L, &ScriptEngine::WatchdogHook, LUA_MASKCOUNT | LUA_MASKRET,
                 static_cast<int>(kWatchdogGranularity));
 
     m_State->open_libraries(sol::lib::base, sol::lib::coroutine, sol::lib::math,
@@ -184,9 +184,32 @@ void ScriptEngine::AdvanceTime(f32 delta) {
 void ScriptEngine::ArmWatchdog() {
     m_WatchdogSteps = 0;
     m_WatchdogArmed = true;
+#ifdef BANAL_WD_DEBUG
+    fprintf(stderr, "[WD] ARM hookmask=%d hookcount=%d\n", lua_gethookmask(GetState()),
+            lua_gethookcount(GetState()));
+#endif
+    // Re-install the counting interval on every call. A budget overrun shortens
+    // it (see WatchdogHook) so throws escape catchers quickly; without
+    // restoring it here, the next - innocent - script would still fire once per
+    // instruction while every fire keeps counting a full granularity, so it
+    // would "exceed" its budget a thousand times sooner than it really does and
+    // be killed for nothing (external review: innocent entities failed 14 of
+    // 20 frames after one bad script was stopped).
+    lua_sethook(GetState(), &ScriptEngine::WatchdogHook,
+                LUA_MASKCOUNT | LUA_MASKRET,
+                static_cast<int>(kWatchdogGranularity));
 }
 
-void ScriptEngine::WatchdogHook(lua_State* L, lua_Debug* /*where*/) {
+void ScriptEngine::WatchdogHook(lua_State* L, lua_Debug* where) {
+    // MASKRETURN is installed on purpose: the Lua VM clears L->allowhook while
+    // it calls a message handler (xpcall's second function, pcall's msgh), and
+    // rethook() is the only thing that restores it - it only runs when a
+    // return-event hook is enabled. Without that, a script that traps an error
+    // and loops in the handler runs completely unhooked (external review: a
+    // looping xpcall error handler hung forever). Count only; ignore returns.
+    if (where != nullptr && where->event != LUA_HOOKCOUNT) {
+        return;
+    }
     ScriptEngine* engine = FromState(L);
     if (engine == nullptr || !engine->m_WatchdogArmed) {
         return;
@@ -201,26 +224,17 @@ void ScriptEngine::WatchdogHook(lua_State* L, lua_Debug* /*where*/) {
         //
         // The throw also has to survive *catchers*. A script like
         //     while true do pcall(function() while true do end end) end
-        // spins ~1000x more inside the pcall than outside it, so a hook
-        // counting a fixed number of instructions always raises inside the
-        // caught body: every throw is swallowed and nothing progresses — a
+        // spins ~1000x more inside the pcall than outside it, so a hook that
+        // only fires once per 1000 instructions always raises inside the
+        // caught body: every throw is swallowed and nothing progresses - a
         // livelock where the engine still hangs (the original bug report).
-        // Grow the firing interval by one instruction after each throw: the
-        // raise point then drifts across the loop's phase and lands on an
-        // instruction outside the catchers within a few hundred throws,
-        // unwinding to the driver, which reports the script and stops it.
-        // The gap must sweep *below* the loop body's length: after a caught
-        // throw the hook re-arms right after the pcall, so an interval that
-        // is always longer than the loop's non-caught portion can only ever
-        // fire inside the caught body again — that was the livelock. A gap
-        // that cycles through 1..2000 inevitably fires while the VM is
-        // outside the catchers; the throw then unwinds past them and the
-        // driver reports the script and moves on. The script may re-enter
-        // its loop next frame, but each frame is bounded, which is exactly
-        // what a watchdog guarantees.
-        int gap = 1 + (engine->m_WatchdogThrowGap =
-                           (engine->m_WatchdogThrowGap + 1) % (4 * kWatchdogGranularity));
-        lua_sethook(L, &ScriptEngine::WatchdogHook, LUA_MASKCOUNT, gap);
+        // Once over budget, drop the interval to one instruction: the throw
+        // then lands on every instruction boundary, so the very first
+        // instruction executed outside any catcher unwinds to the driver,
+        // which reports the script and stops it. Escape takes at most a few
+        // tens of instructions instead of a full budget's worth. The
+        // granularity is restored for the next call by ArmWatchdog.
+        lua_sethook(L, &ScriptEngine::WatchdogHook, LUA_MASKCOUNT | LUA_MASKRET, 1);
         luaL_error(L, "watchdog: script exceeded %d Lua instructions in one call",
                    static_cast<int>(engine->m_WatchdogBudget));
     }

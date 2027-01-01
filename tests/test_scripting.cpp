@@ -408,6 +408,78 @@ BS_TEST_CASE(scripting_watchdog_covers_loop_shapes) {
     BS_CHECK(WatchdogStops("wd_resume_escape.lua",
         "        local co = coroutine.create(function() while true do end end)\n"
         "        while true do coroutine.resume(co) end\n"));
+    // An xpcall whose error handler itself loops. The handler runs while the
+    // error machinery holds the thread; an unprotected handler call is
+    // invisible to the count hook (allowhook stays 0), so the loop ran free
+    // for 25 s until the process was killed (external review, round 3).
+    BS_CHECK(WatchdogStops("wd_xpcall_handler.lua",
+        "        xpcall(function() error('boom') end,\n"
+        "               function(err) local x = 0 while true do x = x + 1 end end)\n"));
+    // A function that repeatedly calls itself through pcall: every level's
+    // swallowed error runs the pcall machinery's error paths, which once
+    // cleared the thread's hookability permanently - after one of these the
+    // next loop shape ran completely unwatched (external review: hung 25 s).
+    BS_CHECK(WatchdogStops("wd_pcall_recursion.lua",
+        "        local f; f = function() pcall(f) pcall(f) end\n"
+        "        while true do pcall(f) end\n"));
+    // Slow text matching: string.gmatch over a pathological pattern burns
+    // real instructions, so the instruction-count watchdog must catch it too
+    // (same report: "a bad string pattern ran past 25 seconds").
+    BS_CHECK(WatchdogStops("wd_string_pattern.lua",
+        "        local s = string.rep('a', 200) .. 'b'\n"
+        "        local n = 0\n"
+        "        while true do\n"
+        "            for _ in s:gmatch('^(a+)+$') do n = n + 1 end\n"
+        "        end\n"));
+}
+
+// Killing one runaway script must not poison the scripts that follow it.
+// Shortening the hook's check interval after an overrun is only safe while
+// every later call restores it, and every fire must still count its full
+// granularity: an earlier fix restored neither, so a *modest* script sharing
+// the scene failed 14 of its next 20 frames (external review, round 3).
+BS_TEST_CASE(scripting_watchdog_kills_only_the_runaway) {
+    Runtime runtime;
+    const fs::path bad = WriteScript(
+        "innocent_bad.lua",
+        "local Class = { frames = 0 }\n"
+        "function Class.update(self, dt)\n"
+        "    self.frames = self.frames + 1\n"
+        "    if self.frames == 1 then while true do end end\n"
+        "end\n"
+        "return Class\n");
+    const fs::path good = WriteScript(
+        "innocent_good.lua",
+        "local Class = { frames = 0, sum = 0 }\n"
+        "function Class.update(self, dt)\n"
+        "    self.frames = self.frames + 1\n"
+        "    for i = 1, 50 do self.sum = self.sum + i end\n"
+        "end\n"
+        "return Class\n");
+
+    const ecs::Entity runner = runtime.scene.CreateEntity("runner");
+    runtime.scene.AddComponent<ecs::Transform>(runner);
+    runtime.scene.AddComponent<ecs::ScriptComponent>(runner).scriptPath = bad.string();
+
+    runtime.system->GetEngine().SetWatchdogBudget(50000);
+    runtime.Tick();
+    BS_CHECK(runtime.FrameErrorContains("watchdog"));
+
+    // Twenty frames of an innocent, arithmetic-doing newcomer: none of them
+    // may be reported, and all of them must have run.
+    const ecs::Entity worker = runtime.scene.CreateEntity("worker");
+    runtime.scene.AddComponent<ecs::Transform>(worker);
+    runtime.scene.AddComponent<ecs::ScriptComponent>(worker).scriptPath = good.string();
+    int innocentErrors = 0;
+    for (int frame = 0; frame < 20; ++frame) {
+        runtime.Tick();
+        // Each Tick reports only that frame's failures; a frame error can
+        // only be the worker's now, because the runner's loop already died.
+        if (!runtime.system->GetFrameErrors().empty()) ++innocentErrors;
+    }
+    BS_CHECK_EQ(innocentErrors, 0);
+    BS_CHECK_EQ(runtime.FieldInt(worker, "frames", -1), 20);
+    BS_CHECK(runtime.FieldInt(worker, "sum", -1) > 0);
 }
 
 // --- coroutines -------------------------------------------------------------

@@ -806,6 +806,12 @@ const char *luaG_addinfo (lua_State *L, const char *msg, TString *src,
 }
 
 
+static void callerrfunc (lua_State *L, void *ud) {
+  UNUSED(ud);
+  luaD_callnoyield(L, L->top.p - 2, 1);  /* call errfunc(errmsg) */
+}  /* banal patch helper: see luaG_errormsg */
+
+
 l_noret luaG_errormsg (lua_State *L) {
   if (L->errfunc != 0) {  /* is there an error handling function? */
     StkId errfunc = restorestack(L, L->errfunc);
@@ -813,7 +819,30 @@ l_noret luaG_errormsg (lua_State *L) {
     setobjs2s(L, L->top.p, L->top.p - 1);  /* move argument */
     setobjs2s(L, L->top.p - 1, errfunc);  /* push function */
     L->top.p++;  /* assume EXTRA_STACK */
-    luaD_callnoyield(L, L->top.p - 2, 1);  /* call it */
+    /* banal patch: run the message handler *protected*, not bare. A bare
+     * handler call is invisible to the debug hook machinery when the error
+     * being handled was thrown from inside a hook (allowhook stays 0 for the
+     * whole call), so a script whose xpcall/pcall handler loops runs with no
+     * hook at all and a count-based watchdog can never escape it (external
+     * review: looping xpcall error handler hung forever). luaD_pcall re-arms
+     * hookability for the handler and turns handler failures into a plain
+     * LUA_ERRERR re-throw, exactly as the bare call's longjmp did before. */
+    /* banal patch: the handler must not catch its own error - stock Lua
+     * achieves that because its handler runs from the pcallk continuation
+     * where the errfunc is already consumed; with the protected call below,
+     * L->errfunc must be cleared explicitly, else a watchdog throw inside a
+     * looping xpcall error handler re-enters this same function forever
+     * (unbounded luaD_pcall recursion = the reported hang). */
+    ptrdiff_t saved_errfunc = L->errfunc;
+    L->errfunc = 0;
+    int handler_status = luaD_pcall(L, callerrfunc, NULL,
+                                    savestack(L, L->top.p - 2), 0);
+    L->errfunc = saved_errfunc;
+    UNUSED(handler_status);
+    if (handler_status > LUA_YIELD)  /* an error (not a yield)? */
+      luaD_throw(L, handler_status);  /* handler itself failed: report that */
+    /* handler returned normally: its result replaces the message */
+    lua_assert(L->top.p > L->stack.p);
   }
   luaD_throw(L, LUA_ERRRUN);
 }
