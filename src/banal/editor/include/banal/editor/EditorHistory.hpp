@@ -68,6 +68,10 @@ public:
             m_undo.pop_back();
             m_redo.push_back(std::move(command));
             Trim(m_redo);
+        } else {
+            // Restore the command: dropping it would leave a null slot in the
+            // stack and the next Undo would dereference it.
+            m_undo.push_back(std::move(command));
         }
         return error;
     }
@@ -83,6 +87,8 @@ public:
             m_redo.pop_back();
             m_undo.push_back(std::move(command));
             Trim(m_undo);
+        } else {
+            m_redo.push_back(std::move(command));
         }
         return error;
     }

@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -496,6 +497,86 @@ BS_TEST_CASE(SystemUpdateRunsTransformPropagationAndDefersDestroy) {
 // ---------------------------------------------------------------------------
 // scene file
 // ---------------------------------------------------------------------------
+
+// Regression: renaming a scene must survive save + reload. The save format
+// persists the scene name through SceneSettings.name, so SetName has to keep
+// both in sync or the reloaded scene reverts to the old name.
+BS_TEST_CASE(SceneRenameSurvivesSaveLoad) {
+    Scene scene("OldName");
+    scene.SetName("NewName");
+    const std::string saved = SceneSerializer::SaveToString(scene);
+    std::string error;
+    Ref<Scene> loaded = SceneSerializer::LoadFromString(saved, &error);
+    BS_CHECK(loaded != nullptr);
+    if (loaded == nullptr) {
+        std::printf("    load error: %s\n", error.c_str());
+        return;
+    }
+    BS_CHECK_EQ(loaded->GetName(), std::string("NewName"));
+}
+
+// Regression: writing one field of a component (e.g. only x of a position)
+// must preserve the untouched fields. The reflected-type path used to
+// deserialize into a fresh temporary and assign the whole struct, zeroing
+// every field the JSON did not mention.
+BS_TEST_CASE(PartialComponentFieldWritePreservesSiblings) {
+    Scene scene;
+    const Entity entity = scene.CreateEntity("E");
+    scene.AddComponent<Transform>(entity);
+    BS_CHECK(scene.SetComponentField(entity, "Transform", "position",
+                                     Json(std::map<std::string, Json>{{"x", Json(1.0)}, {"y", Json(2.0)}, {"z", Json(3.0)}})));
+    const auto* tf = scene.GetComponent<Transform>(entity);
+    BS_CHECK(tf != nullptr);
+    BS_CHECK(tf->position.x == 1.0f);
+    BS_CHECK(tf->position.y == 2.0f);
+    BS_CHECK(tf->position.z == 3.0f);
+
+    // Now write only x: y and z must keep their values.
+    BS_CHECK(scene.SetComponentField(entity, "Transform", "position",
+                                     Json(std::map<std::string, Json>{{"x", Json(5.0)}})));
+    BS_CHECK(tf->position.x == 5.0f);
+    BS_CHECK(tf->position.y == 2.0f);
+    BS_CHECK(tf->position.z == 3.0f);
+}
+
+// Regression: a scene holding a non-finite float and a name with quotes and
+// backslashes must survive save -> load. Non-finite values are serialized as
+// quoted string tokens ("inf"/"-inf"/"nan") and restored on parse; strings
+// and keys are JSON-escaped on dump.
+BS_TEST_CASE(SceneRoundTripsNonFiniteAndQuotedNames) {
+    Scene scene;
+    const Entity entity = scene.CreateEntity("Weird \"Name\" \\ Backslash");
+    scene.AddComponent<Transform>(entity);
+    const f64 inf = std::numeric_limits<f64>::infinity();
+    BS_CHECK(scene.SetComponentField(entity, "Transform", "position",
+                                     Json(std::map<std::string, Json>{{"x", Json(inf)}, {"y", Json(2.0)}, {"z", Json(3.0)}})));
+
+    const std::string saved = SceneSerializer::SaveToString(scene);
+    std::string error;
+    Ref<Scene> loaded = SceneSerializer::LoadFromString(saved, &error);
+    BS_CHECK(loaded != nullptr);
+    if (loaded == nullptr) {
+        std::printf("    load error: %s\n", error.c_str());
+        return;
+    }
+    Entity loadedEntity;
+    for (const Entity candidate : loaded->GetEntities()) {
+        if (loaded->GetComponentField(candidate, "Name", "value").asString() ==
+            std::string("Weird \"Name\" \\ Backslash")) {
+            loadedEntity = candidate;
+        }
+    }
+    BS_CHECK(loadedEntity.IsValid());
+    const auto* tf = loaded->GetComponent<Transform>(loadedEntity);
+    BS_CHECK(tf != nullptr);
+    if (tf == nullptr) {
+        return;
+    }
+    BS_CHECK(std::isinf(tf->position.x));
+    BS_CHECK(tf->position.x > 0.0f);
+    BS_CHECK(tf->position.y == 2.0f);
+    BS_CHECK(tf->position.z == 3.0f);
+}
 
 BS_TEST_CASE(SceneSaveLoadRoundTrip) {
     Scene scene("Levels/Test");

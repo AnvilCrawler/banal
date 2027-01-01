@@ -1,8 +1,9 @@
 #include <banal/core/Json.hpp>
 #include <cctype>
+#include <cmath>
 #include <cstdio>
-#include <sstream>
 #include <limits>
+#include <sstream>
 
 namespace banal {
 
@@ -40,7 +41,15 @@ private:
         switch (c) {
             case '{': return parseObject();
             case '[': return parseArray();
-            case '"': return Json(parseString());
+            case '"': {
+                std::string s = parseString();
+                // Non-finite floats are serialized as quoted string tokens
+                // (bare inf/NaN is not valid JSON); restore them here.
+                if (s == "inf") return Json(std::numeric_limits<f64>::infinity());
+                if (s == "-inf") return Json(-std::numeric_limits<f64>::infinity());
+                if (s == "nan") return Json(std::numeric_limits<f64>::quiet_NaN());
+                return Json(std::move(s));
+            }
             case 't': case 'f': return parseBool();
             case 'n': return parseNull();
             default:
@@ -123,10 +132,6 @@ private:
     }
 
     Json parseNumber() {
-        // Handle special floating point literals
-        if (m_text.compare(m_pos, 3, "inf") == 0) { m_pos += 3; return Json(std::numeric_limits<f64>::infinity()); }
-        if (m_text.compare(m_pos, 4, "-inf") == 0) { m_pos += 4; return Json(-std::numeric_limits<f64>::infinity()); }
-        if (m_text.compare(m_pos, 3, "nan") == 0) { m_pos += 3; return Json(std::numeric_limits<f64>::quiet_NaN()); }
         size_t start = m_pos;
         if (peek() == '-') get();
         while (std::isdigit(static_cast<unsigned char>(peek()))) get();
@@ -157,6 +162,21 @@ private:
     size_t m_pos = 0;
 };
 
+void dumpString(const std::string& s, std::ostringstream& os) {
+    os << '"';
+    for (char c : s) {
+        switch (c) {
+            case '"': os << "\\\""; break;
+            case '\\': os << "\\\\"; break;
+            case '\n': os << "\\n"; break;
+            case '\r': os << "\\r"; break;
+            case '\t': os << "\\t"; break;
+            default: os << c;
+        }
+    }
+    os << '"';
+}
+
 void dumpValue(const Json& v, std::ostringstream& os) {
     switch (v.type()) {
         case Json::Type::Null: os << "null"; break;
@@ -164,6 +184,8 @@ void dumpValue(const Json& v, std::ostringstream& os) {
         case Json::Type::Int: os << v.asInt(); break;
         case Json::Type::Float: {
             double d = v.asFloat();
+            // JSON has no spelling for non-finite floats, so they are written
+            // as quoted string tokens and restored by the parser.
             if (std::isnan(d)) os << "\"nan\"";
             else if (std::isinf(d)) os << (d < 0 ? "\"-inf\"" : "\"inf\"");
             else {
@@ -177,18 +199,7 @@ void dumpValue(const Json& v, std::ostringstream& os) {
             break;
         }
         case Json::Type::String: {
-            os << '"';
-            for (char c : v.asString()) {
-                switch (c) {
-                    case '"': os << "\\\""; break;
-                    case '\\': os << "\\\\"; break;
-                    case '\n': os << "\\n"; break;
-                    case '\r': os << "\\r"; break;
-                    case '\t': os << "\\t"; break;
-                    default: os << c;
-                }
-            }
-            os << '"';
+            dumpString(v.asString(), os);
             break;
         }
         case Json::Type::Array: {
@@ -206,7 +217,10 @@ void dumpValue(const Json& v, std::ostringstream& os) {
             for (const auto& [key, val] : v.asObject()) {
                 if (!first) os << ',';
                 first = false;
-                os << '"' << key << "\":";
+                // Keys go through the same escaper as string values; raw keys
+                // with quotes or backslashes produced unparseable output.
+                dumpString(key, os);
+                os << ':';
                 dumpValue(val, os);
             }
             os << '}';

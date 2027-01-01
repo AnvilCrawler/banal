@@ -196,6 +196,28 @@ BS_TEST_CASE(RedoStackClearsOnNewCommand) {
     BS_CHECK(surface->CanUndo() == true);
 }
 
+// Regression: edit a component field, delete the entity, then undo three
+// times. The undo stack holds entity ids valid at record time; undoing a
+// command whose entity was destroyed must be a safe no-op (entity liveness
+// checked before touching the scene) and the history must not be left with a
+// null command slot that crashes the next Undo.
+BS_TEST_CASE(UndoAfterEntityDestroyIsSafeNoOp) {
+    auto surface = MakeSurface();
+    BS_CHECK(surface->CreateEntity("E") == CommandError::None);
+    Entity e = surface->Scene().GetEntities()[0];
+    BS_CHECK(surface->SetComponentFieldValue(e, "Name", "value", Json(std::string("Edited"))) ==
+             CommandError::None);
+    BS_CHECK(surface->DestroyEntity(e) == CommandError::None);
+
+    // Undo 1: the destroy is undone (entity comes back).
+    BS_CHECK(surface->Undo() == CommandError::None);
+    // Undo 2: the field edit's entity is the stale handle; safe no-op.
+    BS_CHECK(surface->Undo() == CommandError::None);
+    // Undo 3: the create is undone; its stale handle is a safe no-op.
+    BS_CHECK(surface->Undo() == CommandError::None);
+    BS_CHECK(surface->CanUndo() == false);
+}
+
 BS_TEST_CASE(EmptyHistoryReturnsUnknown) {
     auto surface = MakeSurface();
     // Undo/Redo on empty history returns Unknown and changes nothing.
