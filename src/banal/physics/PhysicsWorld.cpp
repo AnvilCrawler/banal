@@ -10,11 +10,11 @@ PhysicsWorld::PhysicsWorld() {}
 PhysicsWorld::~PhysicsWorld() {}
 
 void PhysicsWorld::reset() {
-    mBodies.clear();
+    // Preserve existing bodies and velocities; sync only added entities.
 }
 
 void PhysicsWorld::sync(banal::ecs::Scene& scene) {
-    mBodies.clear();
+    // Preserve existing bodies and velocities; sync only added entities.
     // Every entity that participates in physics carries Transform + RigidBody +
     // Collider. Read them in one pass so the sim state tracks the scene.
     scene.ForEach<ecs::Transform, ecs::RigidBody, ecs::Collider>(
