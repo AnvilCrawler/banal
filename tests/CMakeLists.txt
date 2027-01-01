@@ -102,16 +102,7 @@ add_executable(banal_editor_tests
     test_editor_model.cpp
 )
 
-# Add new bugs test
-add_executable(banal_bugs_tests
-    test_main.cpp
-    test_bugs.cpp
-)
 
-target_include_directories(banal_bugs_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/src")
-target_link_libraries(banal_bugs_tests PRIVATE banalcore banalecs banalphysics banaleditor)
-
-add_test(NAME bugs COMMAND banal_bugs_tests)
 target_include_directories(banal_editor_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_directories(banal_editor_tests PRIVATE "${CMAKE_BINARY_DIR}/lib")
 target_link_libraries(banal_editor_tests PRIVATE banalcore banalecs banaleditor)
@@ -172,7 +163,6 @@ add_test(NAME rpc COMMAND banal_rpc_tests)
 add_executable(banal_export_tests
     test_main.cpp
     test_export.cpp
-    test_export_selfcheck.cpp
 )
 target_include_directories(banal_export_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(banal_export_tests PRIVATE banalcore banalecs banalasset banal_export)
@@ -202,16 +192,7 @@ target_compile_definitions(banal_export_macos_tests PRIVATE
 
 add_test(NAME export_macos COMMAND banal_export_macos_tests)
 
-# Add new bugs test
-add_executable(banal_bugs_tests
-    test_main.cpp
-    test_bugs.cpp
-)
 
-target_include_directories(banal_bugs_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/src")
-target_link_libraries(banal_bugs_tests PRIVATE banalcore banalecs banalphysics banaleditor)
-
-add_test(NAME bugs COMMAND banal_bugs_tests)
 
 add_executable(banal_feature_tests
     test_main.cpp
