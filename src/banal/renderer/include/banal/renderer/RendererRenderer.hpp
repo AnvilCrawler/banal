@@ -5,6 +5,7 @@
 // buffer from the device and then submits it. With the null backend the framebuffer
 // is a CPU buffer that tests can inspect.
 #include <banal/renderer/RendererDevice.hpp>
+#include <banal/renderer/RendererLighting.hpp>
 #include <banal/renderer/RendererPass.hpp>
 #include <banal/renderer/RendererContent.hpp>
 #include <cstdint>
@@ -19,6 +20,11 @@ struct RendererConfig {
     Color clearColor{0.1f, 0.1f, 0.15f, 1.0f};
     bool hdr = true;
     Format targetFormat = Format::RGBA8_UNORM;
+    // M12: opt-in full lighting stack. When true, RenderScene uses the extended
+    // pass list (shadow depth, PBR main, GTAO, HDR composite) and `lights`
+    // feed the light buffer. Default false keeps every existing behaviour.
+    bool lighting = false;
+    std::vector<Light> lights;
 };
 
 class Renderer {
@@ -51,6 +57,9 @@ public:
     IDevice* GetDevice() const { return m_device.get(); }
 
 private:
+    // M12 lighting state, created lazily on the first lighting RenderScene.
+    void EnsureLighting();
+
     std::shared_ptr<IDevice> m_device;
     RendererConfig m_config;
     const char* m_backendName = "unknown";
@@ -58,6 +67,25 @@ private:
     u64 m_dispatches = 0;
     u64 m_transitions = 0;
     std::vector<u8> m_framebuffer;
+
+    bool m_lightingReady = false;
+    LightingShaders m_lightingShaders;
+    std::shared_ptr<IResource> m_lightShadowResource;
+    std::shared_ptr<IResourceView> m_lightShadowView;
+    std::shared_ptr<IResource> m_lightHdrResource;
+    std::shared_ptr<IResourceView> m_lightHdrView;
+    std::shared_ptr<IResource> m_lightAoResource;
+    std::shared_ptr<IResourceView> m_lightAoView;
+    std::shared_ptr<IResource> m_lightFinalResource;
+    std::shared_ptr<IResourceView> m_lightFinalView;
+    std::shared_ptr<IBuffer> m_lightBuffer;
+    std::vector<u8> m_lightBufferBytes;
+    std::shared_ptr<Mesh> m_fullscreenMesh;
+    std::shared_ptr<IPipeline> m_shadowPipeline;
+    std::shared_ptr<IPipeline> m_mainPipeline;
+    std::shared_ptr<IPipeline> m_gtaoPipeline;
+    std::shared_ptr<IPipeline> m_compositePipeline;
+    Mat4 m_lightViewProj;
 };
 
 } // namespace banal::rhi

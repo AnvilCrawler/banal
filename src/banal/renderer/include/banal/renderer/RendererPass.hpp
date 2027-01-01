@@ -30,6 +30,14 @@ struct Pass {
     u32 clearStencil = 0;
     std::vector<DrawCommand> draws;
 
+    // M12 lighting wiring (opt-in passes). storageBuffers/shaderResources are
+    // indexed by descriptor slot (null entries are skipped); pushConstants are
+    // extra push-constant bytes pushed at offset 32 for every draw of the pass
+    // (the material descriptor keeps offset 0).
+    std::vector<IBuffer*> storageBuffers;
+    std::vector<IResourceView*> shaderResources;
+    std::vector<u8> pushConstants;
+
     void AddDraw(const DrawCommand& d) { draws.push_back(d); }
 };
 
