@@ -1,0 +1,77 @@
+#include <banal/ecs/include/banal/ecs/Scene.hpp>
+#include <banal/ecs/include/banal/ecs/Components.hpp>
+#include <banal/physics/PhysicsSystem.hpp>
+#include <banal/editor/EditorCommandSurface.hpp>
+#include <banal/core/Json.hpp>
+#include <banal/core/Transform.hpp>
+#include <test_harness.hpp>
+
+BS_TEST_CASE(PhysicsGravityAccuracy) {
+    banal::ecs::Scene scene;
+    auto entity = scene.CreateEntity("box");
+    scene.AddComponent<banal::ecs::Transform>(entity) = {{0.0f, 10.0f, 0.0f}, {0.0f,0.0f,0.0f,1.0f}, {1.0f,1.0f,1.0f}};
+    auto& rb = scene.AddComponent<banal::ecs::RigidBody>(entity);
+    rb.mass = 1.0f;
+    rb.bodyType = banal::ecs::BodyType::Dynamic;
+    rb.linearDamping = 1.0f;
+    rb.angularDamping = 8.0f;
+    auto& col = scene.AddComponent<banal::ecs::Collider>(entity);
+    col.shape = banal::ecs::ColliderShape::Box;
+    col.size = {1.0f,1.0f,1.0f};
+    col.center = {0.0f,0.0f,0.0f};
+
+    banal::PhysicsSystem physics;
+    for (int i=0; i<60; ++i) {
+        physics.Update(scene, 1.0f/60.0f);
+    }
+    const auto* tf = scene.GetComponent<banal::ecs::Transform>(entity);
+    BS_CHECK(tf != nullptr);
+    BS_CHECK(tf->position.y > 4.7f && tf->position.y < 5.1f);
+}
+
+BS_TEST_CASE(ScenePartialVectorWrite) {
+    banal::ecs::Scene scene;
+    auto e = scene.CreateEntity("entity");
+    scene.AddComponent<banal::ecs::Transform>(e) = {{1.0f,2.0f,3.0f}, {0.0f,0.0f,0.0f,1.0f}, {1.0f,1.0f,1.0f}};
+    scene.SetComponentField(e, "Transform", "position.x", Json(9.0f));
+    const auto* tf = scene.GetComponent<banal::ecs::Transform>(e);
+    BS_CHECK(tf != nullptr);
+    BS_CHECK_EQ(tf->position.x, 9.0f);
+    BS_CHECK_EQ(tf->position.y, 2.0f);
+    BS_CHECK_EQ(tf->position.z, 3.0f);
+}
+
+BS_TEST_CASE(SceneRenamePersistence) {
+    banal::ecs::Scene scene("MyScene");
+    scene.SetName("MyNewName");
+    std::string json = banal::ecs::SceneSerializer::SaveToString(scene);
+    auto loaded = banal::ecs::SceneSerializer::LoadFromString(json, nullptr);
+    BS_CHECK(loaded != nullptr);
+    BS_CHECK_EQ(loaded->GetName(), std::string("MyNewName"));
+}
+
+BS_TEST_CASE(EditorUndoCrashFix) {
+    banal::ecs::Scene scene;
+    banal::editor::EditorCommandSurface surface(&scene);
+    auto err = surface.CreateEntity("Enemy");
+    BS_CHECK(err == banal::editor::CommandError::None);
+    banal::ecs::Entity enemy = scene.GetEntities()[0];
+    BS_CHECK(scene.IsAlive(enemy));
+    err = surface.SetComponentFieldValue(enemy, "Transform", "position", Json({{"x",0.0f},{"y",0.0f},{"z",0.0f}}));
+    BS_CHECK(err == banal::editor::CommandError::None);
+    err = surface.DeleteEntity(enemy);
+    BS_CHECK(err == banal::editor::CommandError::None);
+    BS_CHECK(!scene.IsAlive(enemy));
+    for (int i=0; i<3; ++i) {
+        err = surface.Undo();
+        BS_CHECK(err == banal::editor::CommandError::None);
+    }
+    enemy = scene.GetEntities()[0];
+    BS_CHECK(scene.IsAlive(enemy));
+    const auto* tf = scene.GetComponent<banal::ecs::Transform>(enemy);
+    BS_CHECK(tf != nullptr);
+    BS_CHECK_EQ(tf->position.x, 0.0f);
+    BS_CHECK_EQ(tf->position.y, 0.0f);
+    BS_CHECK_EQ(tf->position.z, 0.0f);
+}
+
