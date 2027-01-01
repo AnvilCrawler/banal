@@ -21,9 +21,12 @@
 
 #include <cmath>
 #include <cstddef>
+#include <cstdio>
 #include <cstring>
+#include <algorithm>
 #include <csignal>
 #include <csetjmp>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -150,12 +153,22 @@ public:
     const VkPhysicalDeviceMemoryProperties& GetMemoryProperties() const { return m_memoryProperties; }
     ResourceId NextId() { return ++m_nextId; }
 
+#ifdef BS_RENDERER_WINDOWING
+    // Headless swapchain smoke: swapchain on the headless surface, one clear
+    // frame rendered + presented, pixels read back as RGBA. Implemented at the
+    // bottom of this file (M13 windowing acceptance path).
+    bool HeadlessSwapchainSmoke(u32 width, u32 height, std::vector<u8>* outRgba,
+                                std::string* outError);
+#endif
+
 private:
     VkInstance m_instance = VK_NULL_HANDLE;
     VkPhysicalDevice m_physical = VK_NULL_HANDLE;
     VkDevice m_device = VK_NULL_HANDLE;
     VkQueue m_queue = VK_NULL_HANDLE;
     VkCommandPool m_commandPool = VK_NULL_HANDLE;
+    VkSurfaceKHR m_surface = VK_NULL_HANDLE;
+    bool m_headlessSupported = false;
     u32 m_queueFamily = 0;
     ResourceId m_nextId = 0;
     VkPhysicalDeviceMemoryProperties m_memoryProperties{};
@@ -165,6 +178,9 @@ private:
     VkDescriptorSetLayout m_lightingSetLayout = VK_NULL_HANDLE;
     VkDescriptorPool m_lightingPool = VK_NULL_HANDLE;
     VkSampler m_sampler = VK_NULL_HANDLE;
+
+    bool IsHeadlessSurfaceSupported() const { return m_headlessSupported; }
+    VkSurfaceKHR GetSurface() const { return m_surface; }
 };
 
 // ---------------------------------------------------------------- memory helpers (after VulkanDevice)
@@ -1019,6 +1035,24 @@ VulkanDevice::VulkanDevice() {
     VkInstanceCreateInfo instanceInfo{};
     instanceInfo.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
     instanceInfo.pApplicationInfo = &app;
+#ifdef BS_RENDERER_WINDOWING
+    std::vector<const char*> enabledExtensions;
+    {
+        std::vector<const char*> wanted = { VK_KHR_SURFACE_EXTENSION_NAME, VK_EXT_HEADLESS_SURFACE_EXTENSION_NAME };
+        u32 extCount = 0;
+        CheckVk("vkEnumerateInstanceExtensionProperties", vkEnumerateInstanceExtensionProperties(nullptr, &extCount, nullptr));
+        std::vector<VkExtensionProperties> available(extCount);
+        CheckVk("vkEnumerateInstanceExtensionProperties", vkEnumerateInstanceExtensionProperties(nullptr, &extCount, available.data()));
+        for (const char* ext : wanted) {
+            for (const VkExtensionProperties& prop : available) {
+                if (std::strcmp(prop.extensionName, ext) == 0) { enabledExtensions.push_back(ext); break; }
+            }
+        }
+        m_headlessSupported = std::find(enabledExtensions.begin(), enabledExtensions.end(), VK_EXT_HEADLESS_SURFACE_EXTENSION_NAME) != enabledExtensions.end();
+        instanceInfo.enabledExtensionCount = static_cast<u32>(enabledExtensions.size());
+        instanceInfo.ppEnabledExtensionNames = enabledExtensions.data();
+    }
+#endif
     CheckVk("vkCreateInstance", vkCreateInstance(&instanceInfo, nullptr, &m_instance));
 
     u32 count = 0;
@@ -1056,6 +1090,11 @@ VulkanDevice::VulkanDevice() {
     deviceInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
     deviceInfo.queueCreateInfoCount = 1;
     deviceInfo.pQueueCreateInfos = &queueInfo;
+#ifdef BS_RENDERER_WINDOWING
+    const char* deviceExtensions[] = { VK_KHR_SWAPCHAIN_EXTENSION_NAME };
+    deviceInfo.enabledExtensionCount = 1;
+    deviceInfo.ppEnabledExtensionNames = deviceExtensions;
+#endif
     CheckVk("vkCreateDevice", vkCreateDevice(m_physical, &deviceInfo, nullptr, &m_device));
     vkGetDeviceQueue(m_device, m_queueFamily, 0, &m_queue);
 
@@ -1064,6 +1103,26 @@ VulkanDevice::VulkanDevice() {
     poolInfo.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT | VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
     poolInfo.queueFamilyIndex = m_queueFamily;
     CheckVk("vkCreateCommandPool", vkCreateCommandPool(m_device, &poolInfo, nullptr, &m_commandPool));
+
+#ifdef BS_RENDERER_WINDOWING
+    // Create headless surface for offscreen rendering when VK_EXT_headless_surface is available.
+    if (m_headlessSupported) {
+        auto fpCreateHeadlessSurface = reinterpret_cast<PFN_vkCreateHeadlessSurfaceEXT>(
+            vkGetInstanceProcAddr(m_instance, "vkCreateHeadlessSurfaceEXT"));
+        if (!fpCreateHeadlessSurface) {
+            throw std::runtime_error("BS_RENDERER_WINDOWING enabled but vkCreateHeadlessSurfaceEXT not available");
+        }
+        VkHeadlessSurfaceCreateInfoEXT hsc{};
+        hsc.sType = VK_STRUCTURE_TYPE_HEADLESS_SURFACE_CREATE_INFO_EXT;
+        hsc.flags = 0;
+        VkResult surfaceResult = fpCreateHeadlessSurface(m_instance, &hsc, nullptr, &m_surface);
+        if (surfaceResult != VK_SUCCESS) {
+            throw std::runtime_error("vkCreateHeadlessSurfaceEXT failed: " + std::to_string(static_cast<int>(surfaceResult)));
+        }
+    } else {
+        fprintf(stderr, "[banal/renderer] VK_EXT_headless_surface not available; headless surface creation skipped\n");
+    }
+#endif
 
     // M12 lighting descriptor objects.
     VkSamplerCreateInfo samplerInfo{};
@@ -1142,6 +1201,11 @@ VulkanDevice::~VulkanDevice() {
         vkDestroyCommandPool(m_device, m_commandPool, nullptr);
     }
     if (m_device != VK_NULL_HANDLE) vkDestroyDevice(m_device, nullptr);
+    if (m_instance != VK_NULL_HANDLE && m_surface != VK_NULL_HANDLE) {
+        auto fpDestroySurface = reinterpret_cast<PFN_vkDestroySurfaceKHR>(
+            vkGetInstanceProcAddr(m_instance, "vkDestroySurfaceKHR"));
+        if (fpDestroySurface) fpDestroySurface(m_instance, m_surface, nullptr);
+    }
     if (m_instance != VK_NULL_HANDLE) vkDestroyInstance(m_instance, nullptr);
 }
 
@@ -1347,15 +1411,276 @@ std::shared_ptr<IPipeline> VulkanDevice::CreateGraphicsPipeline(const PipelineDe
     return std::make_shared<VulkanPipeline>(this, pipe, layout, desc);
 }
 
+#ifdef BS_RENDERER_WINDOWING
+// ---------------------------------------------------------------- headless swapchain smoke (M13)
+//
+// Exercises the full windowing path without a display: a VkSurfaceKHR from
+// VK_EXT_headless_surface, a real VkSwapchainKHR on it, one clear-color frame
+// rendered, presented to the swapchain, and copied back through a buffer for
+// golden-style verification. Runs entirely on Lavapipe in CI.
+
+bool VulkanDevice::HeadlessSwapchainSmoke(u32 width, u32 height, std::vector<u8>* outRgba,
+                                          std::string* outError) {
+    auto fail = [&](const std::string& msg) {
+        if (outError != nullptr) *outError = msg;
+        return false;
+    };
+    if (m_surface == VK_NULL_HANDLE) {
+        return fail("no headless surface (VK_EXT_headless_surface unavailable)");
+    }
+
+    VkSwapchainKHR swapchain = VK_NULL_HANDLE;
+    std::vector<VkImageView> views;
+    VkBuffer readbackBuffer = VK_NULL_HANDLE;
+    VkDeviceMemory readbackMemory = VK_NULL_HANDLE;
+    VkSemaphore acquireSemaphore = VK_NULL_HANDLE;
+    VkFence fence = VK_NULL_HANDLE;
+    VkResult acquireResult = VK_SUCCESS;
+    u32 acquireIndex = 0;
+    bool presented = false;
+
+    // Destroy everything acquired so far; also runs on the CheckVk throw path.
+    struct Guard {
+        VulkanDevice* self;
+        VkSwapchainKHR* swapchain;
+        std::vector<VkImageView>* views;
+        VkBuffer* buffer;
+        VkDeviceMemory* memory;
+        VkSemaphore* semaphore;
+        VkFence* fence;
+        bool* presented;
+        ~Guard() {
+            if (*presented) vkQueueWaitIdle(self->GetQueue());
+            vkDeviceWaitIdle(self->GetVkDevice());
+            if (*semaphore != VK_NULL_HANDLE) vkDestroySemaphore(self->GetVkDevice(), *semaphore, nullptr);
+            if (*fence != VK_NULL_HANDLE) vkDestroyFence(self->GetVkDevice(), *fence, nullptr);
+            if (*buffer != VK_NULL_HANDLE) vkDestroyBuffer(self->GetVkDevice(), *buffer, nullptr);
+            if (*memory != VK_NULL_HANDLE) vkFreeMemory(self->GetVkDevice(), *memory, nullptr);
+            for (VkImageView view : *views) vkDestroyImageView(self->GetVkDevice(), view, nullptr);
+            if (*swapchain != VK_NULL_HANDLE) vkDestroySwapchainKHR(self->GetVkDevice(), *swapchain, nullptr);
+        }
+    } guard{this, &swapchain, &views, &readbackBuffer, &readbackMemory,
+            &acquireSemaphore, &fence, &presented};
+
+    VkSurfaceCapabilitiesKHR caps{};
+    CheckVk("vkGetPhysicalDeviceSurfaceCapabilitiesKHR",
+            vkGetPhysicalDeviceSurfaceCapabilitiesKHR(m_physical, m_surface, &caps));
+
+    u32 formatCount = 0;
+    CheckVk("vkGetPhysicalDeviceSurfaceFormatsKHR",
+            vkGetPhysicalDeviceSurfaceFormatsKHR(m_physical, m_surface, &formatCount, nullptr));
+    std::vector<VkSurfaceFormatKHR> formats(formatCount);
+    CheckVk("vkGetPhysicalDeviceSurfaceFormatsKHR",
+            vkGetPhysicalDeviceSurfaceFormatsKHR(m_physical, m_surface, &formatCount, formats.data()));
+    if (formatCount == 0) return fail("surface reports no formats");
+    VkSurfaceFormatKHR chosen = formats[0];
+    for (const VkSurfaceFormatKHR& format : formats) {
+        if (format.format == VK_FORMAT_B8G8R8A8_UNORM || format.format == VK_FORMAT_B8G8R8A8_SRGB) {
+            chosen = format;
+            break;
+        }
+    }
+
+    VkExtent2D extent = caps.currentExtent;
+    if (extent.width == 0xFFFFFFFFu || extent.height == 0xFFFFFFFFu) {
+        extent.width = std::max(caps.minImageExtent.width, std::min(width, caps.maxImageExtent.width));
+        extent.height = std::max(caps.minImageExtent.height, std::min(height, caps.maxImageExtent.height));
+    }
+    u32 imageCount = caps.minImageCount + 1;
+    if (caps.maxImageCount > 0 && imageCount > caps.maxImageCount) imageCount = caps.maxImageCount;
+
+    VkSwapchainCreateInfoKHR sci{};
+    sci.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
+    sci.surface = m_surface;
+    sci.minImageCount = imageCount;
+    sci.imageFormat = chosen.format;
+    sci.imageColorSpace = chosen.colorSpace;
+    sci.imageExtent = extent;
+    sci.imageArrayLayers = 1;
+    // TRANSFER_DST is required for vkCmdClearColorImage on the swapchain
+    // images; without it llvmpipe drops the clear and readback is garbage.
+    sci.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                     VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    sci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    sci.preTransform = caps.currentTransform;
+    sci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+    sci.presentMode = VK_PRESENT_MODE_FIFO_KHR;
+    sci.clipped = VK_TRUE;
+    CheckVk("vkCreateSwapchainKHR", vkCreateSwapchainKHR(m_device, &sci, nullptr, &swapchain));
+
+    u32 swapImageCount = 0;
+    CheckVk("vkGetSwapchainImagesKHR", vkGetSwapchainImagesKHR(m_device, swapchain, &swapImageCount, nullptr));
+    std::vector<VkImage> images(swapImageCount);
+    CheckVk("vkGetSwapchainImagesKHR", vkGetSwapchainImagesKHR(m_device, swapchain, &swapImageCount, images.data()));
+
+    views.resize(swapImageCount);
+    for (u32 i = 0; i < swapImageCount; ++i) {
+        VkImageViewCreateInfo vci{};
+        vci.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+        vci.image = images[i];
+        vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        vci.format = chosen.format;
+        vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        CheckVk("vkCreateImageView", vkCreateImageView(m_device, &vci, nullptr, &views[i]));
+    }
+
+    VkSemaphoreCreateInfo semi{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+    CheckVk("vkCreateSemaphore", vkCreateSemaphore(m_device, &semi, nullptr, &acquireSemaphore));
+    VkFenceCreateInfo fenceInfo{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+    CheckVk("vkCreateFence", vkCreateFence(m_device, &fenceInfo, nullptr, &fence));
+
+    acquireResult = vkAcquireNextImageKHR(m_device, swapchain, UINT64_MAX, acquireSemaphore,
+                                          VK_NULL_HANDLE, &acquireIndex);
+    if (acquireResult != VK_SUCCESS && acquireResult != VK_TIMEOUT) {
+        return fail("vkAcquireNextImageKHR failed: " + std::to_string(static_cast<int>(acquireResult)));
+    }
+    const bool acquired = acquireResult == VK_SUCCESS;
+    const u32 index = acquired ? acquireIndex : 0u;
+
+    // Host-visible readback buffer sized to the swapchain extent.
+    const VkDeviceSize pixelBytes = 4;
+    const VkDeviceSize bufferSize = static_cast<VkDeviceSize>(extent.width) * extent.height * pixelBytes;
+    VkBufferCreateInfo bci{};
+    bci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+    bci.size = bufferSize;
+    bci.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    CheckVk("vkCreateBuffer", vkCreateBuffer(m_device, &bci, nullptr, &readbackBuffer));
+    VkMemoryRequirements memReq{};
+    vkGetBufferMemoryRequirements(m_device, readbackBuffer, &memReq);
+    AllocateMemory(this, memReq,
+                   VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 0,
+                   readbackMemory);
+    CheckVk("vkBindBufferMemory", vkBindBufferMemory(m_device, readbackBuffer, readbackMemory, 0));
+
+    VkCommandBufferAllocateInfo cbai{};
+    cbai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+    cbai.commandPool = m_commandPool;
+    cbai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    cbai.commandBufferCount = 1;
+    VkCommandBuffer cmd = VK_NULL_HANDLE;
+    CheckVk("vkAllocateCommandBuffers", vkAllocateCommandBuffers(m_device, &cbai, &cmd));
+
+    VkCommandBufferBeginInfo cbb{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, nullptr,
+                                 VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, nullptr};
+    CheckVk("vkBeginCommandBuffer", vkBeginCommandBuffer(cmd, &cbb));
+    const VkImageSubresourceRange colorRange{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+
+    // One command buffer, one submit: UNDEFINED -> TRANSFER_DST_OPTIMAL,
+    // clear, -> TRANSFER_SRC_OPTIMAL, copy back to the host buffer, then
+    // (acquire path) -> PRESENT_SRC_KHR. The readback MUST be recorded
+    // before the present transition: llvmpipe returns undefined contents
+    // when a presented swapchain image is copied after vkQueuePresentKHR,
+    // and its readback path also crashes on a PRESENT_SRC image.
+    VkImageMemoryBarrier toDst{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+    toDst.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    toDst.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    toDst.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    toDst.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    toDst.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    toDst.image = images[index];
+    toDst.subresourceRange = colorRange;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
+                         0, nullptr, 0, nullptr, 1, &toDst);
+    const float clearColor[4] = {0.25f, 0.5f, 0.75f, 1.0f};
+    vkCmdClearColorImage(cmd, images[index], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                         reinterpret_cast<const VkClearColorValue*>(clearColor), 1, &colorRange);
+    VkImageMemoryBarrier toSrc{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+    toSrc.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    toSrc.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    toSrc.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    toSrc.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    toSrc.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    toSrc.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    toSrc.image = images[index];
+    toSrc.subresourceRange = colorRange;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
+                         0, nullptr, 0, nullptr, 1, &toSrc);
+    VkBufferImageCopy copyRegion{};
+    copyRegion.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    copyRegion.imageExtent = {extent.width, extent.height, 1};
+    vkCmdCopyImageToBuffer(cmd, images[index], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                           readbackBuffer, 1, &copyRegion);
+    if (acquired) {
+        // Demonstrate the full acquire->clear->present round-trip on one image.
+        VkImageMemoryBarrier toPresent{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+        toPresent.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+        toPresent.dstAccessMask = 0;  // the presentation engine reads implicitly
+        toPresent.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        toPresent.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+        toPresent.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        toPresent.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        toPresent.image = images[index];
+        toPresent.subresourceRange = colorRange;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+                             0, 0, nullptr, 0, nullptr, 1, &toPresent);
+    }
+    CheckVk("vkEndCommandBuffer", vkEndCommandBuffer(cmd));
+
+    VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    submit.commandBufferCount = 1;
+    submit.pCommandBuffers = &cmd;
+    const VkPipelineStageFlags waitStageMask = VK_PIPELINE_STAGE_TRANSFER_BIT;
+    if (acquired) {
+        submit.waitSemaphoreCount = 1;
+        submit.pWaitSemaphores = &acquireSemaphore;
+        // pWaitDstStageMask must have one entry per wait semaphore; a null
+        // pointer segfaults llvmpipe inside vkQueueSubmit.
+        submit.pWaitDstStageMask = &waitStageMask;
+    }
+    CheckVk("vkQueueSubmit", vkQueueSubmit(m_queue, 1, &submit, fence));
+    CheckVk("vkWaitForFences", vkWaitForFences(m_device, 1, &fence, VK_TRUE, UINT64_MAX));
+
+    void* mapped = nullptr;
+    CheckVk("vkMapMemory", vkMapMemory(m_device, readbackMemory, 0, bufferSize, 0, &mapped));
+    outRgba->assign(static_cast<const u8*>(mapped),
+                    static_cast<const u8*>(mapped) + bufferSize);
+    vkUnmapMemory(m_device, readbackMemory);
+
+    if (acquired) {
+        const u32 presentIndex = index;
+        VkPresentInfoKHR present{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
+        present.swapchainCount = 1;
+        present.pSwapchains = &swapchain;
+        present.pImageIndices = &presentIndex;
+        const VkResult pr = vkQueuePresentKHR(m_queue, &present);
+        if (pr != VK_SUCCESS) return fail("vkQueuePresentKHR failed: " + std::to_string(static_cast<int>(pr)));
+        presented = true;
+    }
+    return true;
+}
+#endif // BS_RENDERER_WINDOWING
+
 } // namespace
 
 std::shared_ptr<IDevice> CreateVulkanDevice() {
     try {
         return std::make_shared<VulkanDevice>();
+    } catch (const std::exception& e) {
+        fprintf(stderr, "banal/renderer: VulkanDevice constructor failed: %s\n", e.what());
+        return nullptr;
     } catch (...) {
+        fprintf(stderr, "banal/renderer: VulkanDevice constructor failed (unknown exception)\n");
         return nullptr;
     }
 }
+
+#ifdef BS_RENDERER_WINDOWING
+bool RunHeadlessSwapchainSmoke(IDevice& device, u32 width, u32 height,
+                               std::vector<u8>* outRgba, std::string* outError) {
+    auto* vulkan = dynamic_cast<VulkanDevice*>(&device);
+    if (vulkan == nullptr) {
+        if (outError != nullptr) *outError = "device is not the Vulkan backend";
+        return false;
+    }
+    try {
+        return vulkan->HeadlessSwapchainSmoke(width, height, outRgba, outError);
+    } catch (const std::exception& e) {
+        if (outError != nullptr) *outError = e.what();
+        return false;
+    }
+}
+#endif
 
 } // namespace banal::rhi
 
