@@ -99,6 +99,7 @@ add_test(NAME physics COMMAND banal_physics_tests)
 add_executable(banal_editor_tests
     test_main.cpp
     test_editor.cpp
+    test_editor_model.cpp
 )
 target_include_directories(banal_editor_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_directories(banal_editor_tests PRIVATE "${CMAKE_BINARY_DIR}/lib")
