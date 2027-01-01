@@ -91,6 +91,13 @@ add_executable(banalExport src/export-app/main.cpp)   # M10
 # the runtime must never link the editor (editor is a standalone executable).
 target_link_libraries(banalRuntime PRIVATE banalcore banalecs banalasset)
 target_link_libraries(banalEditor  PRIVATE banalcore banalecs banaleditor)
+# M14: the interactive ImGui editor host is wired into the editor app so
+# `banalEditor --ui` opens a window and draws frames. Gated by the option so
+# headless/null builds keep the previous binary exactly.
+if(BS_EDITOR_IMGUI)
+    target_link_libraries(banalEditor PRIVATE banaleditorimgui)
+    target_compile_definitions(banalEditor PRIVATE BS_EDITOR_IMGUI=1)
+endif()
 target_link_libraries(banalExport  PRIVATE banal_export banalcore banalasset banalecs)
 
 # ---------------------------------------------------------------------------

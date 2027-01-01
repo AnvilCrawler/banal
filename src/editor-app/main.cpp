@@ -1,18 +1,33 @@
-// banal/editor-app — the headless editor driver (spec 10, M8).
+// banal/editor-app — the editor driver (spec 10, M8 + M14).
 //
-// The real editor renders ImGui panels; this headless build drives the same
+// Without flags this is the headless editor driver: it drives the same
 // EditorCommandSurface without a display so the command/undo/play-mode surface
-// is exercised end to end and can be CI-tested. It returns 0 only when every
-// check passes, so a non-zero exit is a real failure, not a swallowed one.
+// is exercised end to end and can be CI-tested. With --ui (builds where
+// BS_EDITOR_IMGUI is ON) it additionally opens the ImGui editor host on a real
+// GLFW window and renders frames through the ImGui Vulkan backend — M14's
+// defect was that nothing ever connected EditorHost to this app, and the host
+// forced the invisible null platform, so the editor never drew to a screen.
+// It returns 0 only when every check passes, so a non-zero exit is a real
+// failure, not a swallowed one.
 #include <banal/core/Logging.hpp>
 #include <banal/core/Memory.hpp>
 #include <banal/ecs/ECS.hpp>
 
 #include <banal/editor/Editor.hpp>
 
+#ifdef BS_EDITOR_IMGUI
+#include <banal/editor/EditorHost.hpp>
+#include <banal/editor/EditorModel.hpp>
+#include <banal/renderer/RendererDevice.hpp>
+#endif
+
+#include <cstdint>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <map>
 #include <string>
+#include <vector>
 
 using namespace banal;
 
@@ -31,7 +46,62 @@ static int g_checks = 0;
         }                                                                                          \
     } while (0)
 
-int main() {
+// Render `frames` ImGui frames through EditorHost (window + Vulkan backend)
+// and prove each one lands on pixels. `visible` requests a real-platform
+// GLFW window; the null platform is the display-less fallback.
+static void RunUiMode(const Ref<banal::ecs::Scene>& scene, int frames, bool visible) {
+#ifdef BS_EDITOR_IMGUI
+    auto device = banal::rhi::CreateVulkanDevice();
+    BS_CHECK(device != nullptr, "--ui requires a Vulkan device");
+    if (device == nullptr) return;
+
+    auto model = Ref<banal::editor::EditorModel>::Create(scene);
+    banal::editor::EditorHost host(model, /*windowing=*/true, *device, /*visibleWindow=*/visible);
+    BS_CHECK(host.Ready(), "editor host ready (" + host.Error() + ")");
+    if (!host.Ready()) return;
+    BS_CHECK(host.Window() != nullptr, "editor window exists");
+
+    host.RunFrame(1.0 / 60.0);  // backend warm-up frame (font atlas upload)
+
+    for (int frame = 0; frame < frames; ++frame) {
+        BS_CHECK(host.RunFrame(1.0 / 60.0), "ImGui frame produces draw data");
+        std::vector<std::uint8_t> rgba;
+        double mean = 0.0;
+        std::uint32_t peak = 0;
+        BS_CHECK(host.RenderFrameToPixels(&rgba, &mean, &peak),
+                 "frame rasterizes to pixels (" + host.Error() + ")");
+        BS_CHECK(peak > 0u, "rendered frame is not black");
+        bs_info("editor-app ui frame " + std::to_string(frame + 1) + ": " +
+                std::to_string(rgba.size() / 4u) + " px, mean brightness " +
+                std::to_string(static_cast<int>(mean)) + ", peak " + std::to_string(peak));
+        host.PollEvents();
+    }
+    bs_info("editor-app ui: window \"" +
+            (host.Window() != nullptr ? host.Window()->GetTitle() : std::string("<none>")) +
+            "\" drew " + std::to_string(frames) + " frame(s)");
+#else
+    (void)scene;
+    (void)frames;
+    (void)visible;
+    BS_CHECK(false, "--ui requested but this build has BS_EDITOR_IMGUI=OFF");
+#endif
+}
+
+int main(int argc, char** argv) {
+    int uiFrames = 0;
+    bool uiVisible = true;
+    for (int i = 1; i < argc; ++i) {
+        const std::string arg = argv[i];
+        if (arg == "--ui") {
+            uiFrames = 3;
+        } else if (arg == "--ui-frames" && i + 1 < argc) {
+            uiFrames = std::atoi(argv[++i]);
+            if (uiFrames < 1) uiFrames = 1;
+        } else if (arg == "--null-platform") {
+            uiVisible = false;
+        }
+    }
+
     bs_info("banal editor-app: headless editor command/play-mode surface");
 
     using namespace banal::ecs;
@@ -85,7 +155,9 @@ int main() {
     // --- 3. undo / redo -----------------------------------------------------
     error = surface.CreateEntity("Enemy");
     BS_CHECK(error == CommandError::None, "create Enemy");
-    Entity enemy = surface.Scene().GetEntities()[0];
+    // GetEntities() is canonical (ascending id) order: the newest entity is
+    // the last, not the first — grabbing [0] here used to grab Player.
+    Entity enemy = surface.Scene().GetEntities().back();
     BS_CHECK(surface.Scene().IsAlive(enemy), "Enemy exists");
 
     BS_CHECK(surface.CanUndo(), "undo available");
@@ -95,7 +167,14 @@ int main() {
     BS_CHECK(surface.CanRedo(), "redo available");
     error = surface.Redo();
     BS_CHECK(error == CommandError::None, "redo create Enemy");
-    BS_CHECK(surface.Scene().IsAlive(enemy), "Enemy restored by redo");
+    // Redo re-executes CreateEntity: it allocates a fresh handle, so the old
+    // `enemy` handle is stale by design — re-grab the newest entity instead.
+    Entity enemyRedone = surface.Scene().GetEntities().back();
+    BS_CHECK(surface.Scene().IsAlive(enemyRedone), "redo re-created an entity");
+    auto* redoneName = surface.Scene().GetComponent<banal::ecs::Name>(enemyRedone);
+    BS_CHECK(redoneName != nullptr && redoneName->value == "Enemy", "redo re-created Enemy");
+    // Roll that redo back so the next undo lands on the SetParent command.
+    BS_CHECK(surface.Undo() == CommandError::None, "undo the re-created Enemy");
 
     // Undo the camera parent change, then redo it.
     BS_CHECK(surface.Scene().GetParent(camera) == player, "Camera still parented");
@@ -133,6 +212,16 @@ int main() {
     surface.Inspector().Focus(player);
     BS_CHECK(surface.Inspector().HasFocus(), "inspector focused on Player");
     BS_CHECK(surface.Inspector().ComponentNames().size() >= 1, "inspector shows Player components");
+
+    // --- 7. optional interactive UI pass (M14) -------------------------------
+    if (uiFrames > 0) {
+        if (uiVisible && std::getenv("DISPLAY") == nullptr &&
+            std::getenv("WAYLAND_DISPLAY") == nullptr) {
+            bs_info("editor-app --ui: no display detected; falling back to the GLFW null platform");
+            uiVisible = false;
+        }
+        RunUiMode(scene, uiFrames, uiVisible);
+    }
 
     bs_info("editor-app checks: " + std::to_string(g_checks - g_failures) + "/" +
             std::to_string(g_checks) + " passed");
