@@ -569,6 +569,27 @@ ExportResult ExportProject(const ExportOptions& options) {
     }
 
     std::error_code ec;
+    // Collect exportable files BEFORE deleting any output, so a failed export
+    // never destroys prior output. Also refuse a destination whose gameDir is
+    // the project directory itself or an ancestor of it: remove_all(gameDir)
+    // would then delete the project. (A gameDir strictly inside projectDir is
+    // fine — only that subdirectory is replaced.)
+    std::vector<CollectedFile> files;
+    CollectFiles(projectDir, gameDir, files);
+    const fs::path projectCanon = fs::weakly_canonical(projectDir);
+    const fs::path gameCanon = fs::weakly_canonical(gameDir);
+    auto underOrEqual = [](const fs::path& path, const fs::path& ancestor) {
+        auto p = path.begin();
+        auto a = ancestor.begin();
+        for (; p != path.end() && a != ancestor.end(); ++p, ++a) {
+            if (*p != *a) return false;
+        }
+        return a == ancestor.end();
+    };
+    if (underOrEqual(projectCanon, gameCanon)) {
+        result.message = "export destination overlaps project directory; aborting";
+        return result;
+    }
     fs::remove_all(gameDir, ec);
     ec.clear();
     fs::create_directories(assetsDir, ec);
@@ -577,8 +598,6 @@ ExportResult ExportProject(const ExportOptions& options) {
         return result;
     }
 
-    std::vector<CollectedFile> files;
-    CollectFiles(projectDir, gameDir, files);
     std::sort(files.begin(), files.end(), [](const CollectedFile& a, const CollectedFile& b) {
         return a.pakName < b.pakName;
     });
