@@ -5,6 +5,7 @@
 # IResourceView and is selected behind BS_RENDERER_VULKAN.
 add_library(banalrenderer
     src/ShaderCompiler.cpp
+    src/RendererLighting.cpp
     src/RendererNull.cpp
     src/RendererPass.cpp
     src/RendererRenderer.cpp

@@ -34,8 +34,10 @@
 namespace banal::rhi {
 namespace {
 
-// Push-constant block size: albedo (vec4) + params (vec4) = 32 bytes.
+// Push-constant block size: albedo (vec4) + params (vec4) = 32 bytes. Lighting
+// pipelines widen the range to 96 bytes (material @0, per-pass extras @32).
 constexpr u32 kPushConstantSize = 32;
+constexpr u32 kLightingPushConstantSize = 96;
 
 VkFormat ToVkFormat(Format format) {
     switch (format) {
@@ -44,12 +46,15 @@ VkFormat ToVkFormat(Format format) {
         case Format::RG8_UNORM:   return VK_FORMAT_R8G8_UNORM;
         case Format::R32_FLOAT:   return VK_FORMAT_R32_SFLOAT;
         case Format::R8_UNORM:    return VK_FORMAT_R8_UNORM;
+        case Format::RGBA16F:     return VK_FORMAT_R16G16B16A16_SFLOAT;
         default: return VK_FORMAT_UNDEFINED;
     }
 }
 
-VkImageAspectFlags AspectFor(const ResourceDesc& desc) {
-    return desc.format == Format::R32_FLOAT ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
+// Every resource is a colour image: the M12 shadow map is written and sampled
+// as an R32_SFLOAT colour attachment, so no depth aspect is ever used.
+VkImageAspectFlags AspectFor(const ResourceDesc&) {
+    return VK_IMAGE_ASPECT_COLOR_BIT;
 }
 
 VkPrimitiveTopology ToVkTopology(PrimitiveTopology t) {
@@ -133,6 +138,12 @@ public:
     // device; command buffers borrow it and never destroy it.
     VkRenderPass GetRenderPass(VkFormat format);
 
+    // M12 lighting descriptor objects (set layout / pool / sampler), created
+    // with the device and destroyed with it.
+    VkDescriptorSetLayout GetLightingSetLayout() const { return m_lightingSetLayout; }
+    VkSampler GetSampler() const { return m_sampler; }
+    VkDescriptorSet AllocLightingSet();
+
     VkDevice GetVkDevice() const { return m_device; }
     VkQueue GetQueue() const { return m_queue; }
     VkCommandPool GetCommandPool() const { return m_commandPool; }
@@ -151,6 +162,9 @@ private:
     std::unordered_map<ResourceId, std::shared_ptr<VulkanResource>> m_resources;
     std::unordered_map<ResourceId, std::shared_ptr<VulkanResourceView>> m_views;
     std::unordered_map<VkFormat, VkRenderPass> m_renderPasses;
+    VkDescriptorSetLayout m_lightingSetLayout = VK_NULL_HANDLE;
+    VkDescriptorPool m_lightingPool = VK_NULL_HANDLE;
+    VkSampler m_sampler = VK_NULL_HANDLE;
 };
 
 // ---------------------------------------------------------------- memory helpers (after VulkanDevice)
@@ -392,7 +406,7 @@ VulkanBuffer::VulkanBuffer(VulkanDevice* device, const void* data, u64 size)
     info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
     info.size = size > 0 ? size : 1;
     info.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
-                 VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+                 VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
     info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     CheckVk("vkCreateBuffer", vkCreateBuffer(dev, &info, nullptr, &m_buffer));
 
@@ -472,10 +486,16 @@ public:
     void DrawIndexed(u32 indexCount, u32 instanceCount) override;
     void Dispatch(u32 groupX, u32 groupY, u32 groupZ) override;
 
+    // M12 lighting bindings (descriptor set 0 of the lighting pipelines).
+    void BindStorageBuffer(u32 slot, IBuffer* buffer) override;
+    void BindShaderResource(u32 slot, IResourceView* view) override;
+    void SetPushConstantData(const void* data, u32 size) override;
+
 private:
     void EnsureRecording();
     void EnsureRenderPass();
     void BindDrawState();
+    void UpdateLightingDescriptors();
 
     VulkanDevice* m_device;
     VkCommandBuffer m_cmd = VK_NULL_HANDLE;
@@ -496,6 +516,14 @@ private:
     PrimitiveTopology m_topology = PrimitiveTopology::TriangleList;
     std::vector<u8> m_material;   // packed material descriptor for push constants
     bool m_hasMaterial = false;
+
+    // M12 lighting state: slot-indexed shader resources, the light SSBO and
+    // the extra push-constant bytes pushed at offset 32 for every draw.
+    VulkanBuffer* m_storageBuffer = nullptr;
+    VulkanResourceView* m_shaderResources[4] = {nullptr, nullptr, nullptr, nullptr};
+    std::vector<u8> m_pushExtras;
+    bool m_hasPushExtras = false;
+    VkDescriptorSet m_lightingSet = VK_NULL_HANDLE;
 
     // Render-pass + readback bookkeeping. The render pass is device-cached and
     // borrowed; the framebuffer is owned (and destroyed) by this command buffer.
@@ -560,6 +588,10 @@ void VulkanCommandBuffer::Begin() {
     m_topology = PrimitiveTopology::TriangleList;
     m_material.clear();
     m_hasMaterial = false;
+    m_storageBuffer = nullptr;
+    for (VulkanResourceView*& view : m_shaderResources) view = nullptr;
+    m_pushExtras.clear();
+    m_hasPushExtras = false;
     m_currentColorAttachment = nullptr;
     m_readbackTargets.clear();
     m_renderPass = VK_NULL_HANDLE;
@@ -612,6 +644,25 @@ void VulkanCommandBuffer::SetMaterialDescriptor(const MaterialDescriptor& materi
     m_hasMaterial = true;
 }
 
+void VulkanCommandBuffer::BindStorageBuffer(u32 slot, IBuffer* buffer) {
+    if (slot == 1u) m_storageBuffer = static_cast<VulkanBuffer*>(buffer);
+}
+
+void VulkanCommandBuffer::BindShaderResource(u32 slot, IResourceView* view) {
+    if (slot < 4u) m_shaderResources[slot] = static_cast<VulkanResourceView*>(view);
+}
+
+void VulkanCommandBuffer::SetPushConstantData(const void* data, u32 size) {
+    if (data == nullptr || size == 0u) {
+        m_pushExtras.clear();
+        m_hasPushExtras = false;
+        return;
+    }
+    const u8* bytes = static_cast<const u8*>(data);
+    m_pushExtras.assign(bytes, bytes + size);
+    m_hasPushExtras = true;
+}
+
 // Bind pipeline + buffers + dynamic viewport/scissor + push constants. Called by
 // Draw/DrawIndexed after the render pass is active. The viewport uses a negative
 // height so Vulkan NDC (+y up) maps to the row-0=top CPU rasterizer convention.
@@ -638,9 +689,89 @@ void VulkanCommandBuffer::BindDrawState() {
     vkCmdSetScissor(m_cmd, 0, 1, &sc);
 
     const std::vector<u8>& mat = m_hasMaterial ? m_material : m_pipeline->MaterialBytes();
-    vkCmdPushConstants(m_cmd, m_pipeline->GetLayout(),
-                       VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+    VkShaderStageFlags stages = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+    if (m_pipeline->GetDesc().lighting) {
+        UpdateLightingDescriptors();
+        vkCmdPushConstants(m_cmd, m_pipeline->GetLayout(), stages, 0,
+                           static_cast<u32>(mat.size()), mat.data());
+        if (m_hasPushExtras && !m_pushExtras.empty()) {
+            vkCmdPushConstants(m_cmd, m_pipeline->GetLayout(), stages, kPushConstantSize,
+                               static_cast<u32>(m_pushExtras.size()), m_pushExtras.data());
+        }
+        return;
+    }
+    vkCmdPushConstants(m_cmd, m_pipeline->GetLayout(), stages,
                        0, static_cast<u32>(mat.size()), mat.data());
+}
+
+// Transition every bound shader resource to SHADER_READ_ONLY, barrier the light
+// SSBO, then write and bind descriptor set 0 for this draw.
+void VulkanCommandBuffer::UpdateLightingDescriptors() {
+    if (m_lightingSet == VK_NULL_HANDLE) m_lightingSet = m_device->AllocLightingSet();
+    for (VulkanResourceView* view : m_shaderResources) {
+        if (view == nullptr) continue;
+        auto* resource = static_cast<VulkanResource*>(view->GetResource());
+        if (resource == nullptr) continue;
+        resource->TransitionTo(m_cmd, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                               VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT,
+                               VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
+        resource->SetLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    }
+
+    if (m_storageBuffer != nullptr) {
+        VkBufferMemoryBarrier barrier{};
+        barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+        barrier.srcAccessMask = VK_ACCESS_HOST_WRITE_BIT;
+        barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        barrier.buffer = m_storageBuffer->GetBuffer();
+        barrier.size = VK_WHOLE_SIZE;
+        vkCmdPipelineBarrier(m_cmd, VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                             0, 0, nullptr, 1, &barrier, 0, nullptr);
+    }
+
+    VkDescriptorImageInfo imageInfos[4]{};
+    for (u32 slot = 0; slot < 4u; ++slot) {
+        VulkanResourceView* view = m_shaderResources[slot];
+        if (view == nullptr) continue;
+        auto* resource = static_cast<VulkanResource*>(view->GetResource());
+        imageInfos[slot].sampler = m_device->GetSampler();
+        imageInfos[slot].imageView = resource->GetView();
+        imageInfos[slot].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    }
+    VkDescriptorBufferInfo bufferInfo{};
+    if (m_storageBuffer != nullptr) {
+        bufferInfo.buffer = m_storageBuffer->GetBuffer();
+        bufferInfo.offset = 0;
+        bufferInfo.range = VK_WHOLE_SIZE;
+    }
+
+    // Only write descriptors for slots that are actually bound; a null
+    // imageView/bufferInfo would be invalid and crashes the CPU driver.
+    VkWriteDescriptorSet writes[4]{};
+    u32 writeCount = 0;
+    for (u32 slot = 0; slot < 4u; ++slot) {
+        if (m_shaderResources[slot] == nullptr && !(slot == 1u && m_storageBuffer != nullptr)) {
+            continue;
+        }
+        VkWriteDescriptorSet& write = writes[writeCount];
+        write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        write.dstSet = m_lightingSet;
+        write.dstBinding = slot;
+        write.dstArrayElement = 0;
+        write.descriptorCount = 1;
+        if (slot == 1u) {
+            write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            write.pBufferInfo = &bufferInfo;
+        } else {
+            write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            write.pImageInfo = &imageInfos[slot];
+        }
+        ++writeCount;
+    }
+    vkUpdateDescriptorSets(m_device->GetVkDevice(), writeCount, writes, 0, nullptr);
+
+    vkCmdBindDescriptorSets(m_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_pipeline->GetLayout(),
+                            0, 1, &m_lightingSet, 0, nullptr);
 }
 
 void VulkanCommandBuffer::Draw(u32 vertexCount, u32 instanceCount) {
@@ -843,7 +974,10 @@ VkRenderPass VulkanDevice::GetRenderPass(VkFormat format) {
     desc.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
     desc.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
     desc.initialLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-    desc.finalLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    // Matches the layout tracked by VulkanResource after the render pass ends,
+    // so the readback transition (and any later shader sampling) starts from a
+    // layout the driver actually has.
+    desc.finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     VkAttachmentReference ref{};
     ref.attachment = 0;
     ref.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
@@ -930,6 +1064,65 @@ VulkanDevice::VulkanDevice() {
     poolInfo.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT | VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
     poolInfo.queueFamilyIndex = m_queueFamily;
     CheckVk("vkCreateCommandPool", vkCreateCommandPool(m_device, &poolInfo, nullptr, &m_commandPool));
+
+    // M12 lighting descriptor objects.
+    VkSamplerCreateInfo samplerInfo{};
+    samplerInfo.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+    samplerInfo.magFilter = VK_FILTER_LINEAR;
+    samplerInfo.minFilter = VK_FILTER_LINEAR;
+    samplerInfo.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    samplerInfo.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    samplerInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    samplerInfo.maxLod = 1.0f;
+    CheckVk("vkCreateSampler", vkCreateSampler(m_device, &samplerInfo, nullptr, &m_sampler));
+
+    VkDescriptorSetLayoutBinding lightingBindings[4]{};
+    lightingBindings[0].binding = 0;
+    lightingBindings[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    lightingBindings[0].descriptorCount = 1;
+    lightingBindings[0].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    lightingBindings[1].binding = 1;
+    lightingBindings[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    lightingBindings[1].descriptorCount = 1;
+    lightingBindings[1].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    lightingBindings[2].binding = 2;
+    lightingBindings[2].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    lightingBindings[2].descriptorCount = 1;
+    lightingBindings[2].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    lightingBindings[3].binding = 3;
+    lightingBindings[3].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    lightingBindings[3].descriptorCount = 1;
+    lightingBindings[3].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    VkDescriptorSetLayoutCreateInfo setInfo{};
+    setInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+    setInfo.bindingCount = 4;
+    setInfo.pBindings = lightingBindings;
+    CheckVk("vkCreateDescriptorSetLayout",
+            vkCreateDescriptorSetLayout(m_device, &setInfo, nullptr, &m_lightingSetLayout));
+
+    VkDescriptorPoolSize poolSizes[2]{};
+    poolSizes[0].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    poolSizes[0].descriptorCount = 16;
+    poolSizes[1].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    poolSizes[1].descriptorCount = 8;
+    VkDescriptorPoolCreateInfo poolCreateInfo{};
+    poolCreateInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+    poolCreateInfo.maxSets = 8;
+    poolCreateInfo.poolSizeCount = 2;
+    poolCreateInfo.pPoolSizes = poolSizes;
+    CheckVk("vkCreateDescriptorPool",
+            vkCreateDescriptorPool(m_device, &poolCreateInfo, nullptr, &m_lightingPool));
+}
+
+VkDescriptorSet VulkanDevice::AllocLightingSet() {
+    VkDescriptorSetAllocateInfo info{};
+    info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+    info.descriptorPool = m_lightingPool;
+    info.descriptorSetCount = 1;
+    info.pSetLayouts = &m_lightingSetLayout;
+    VkDescriptorSet set = VK_NULL_HANDLE;
+    CheckVk("vkAllocateDescriptorSets", vkAllocateDescriptorSets(m_device, &info, &set));
+    return set;
 }
 
 VulkanDevice::~VulkanDevice() {
@@ -940,6 +1133,11 @@ VulkanDevice::~VulkanDevice() {
         if (rp.first != VK_FORMAT_UNDEFINED) vkDestroyRenderPass(m_device, rp.second, nullptr);
     }
     m_renderPasses.clear();
+    if (m_lightingPool != VK_NULL_HANDLE) vkDestroyDescriptorPool(m_device, m_lightingPool, nullptr);
+    if (m_lightingSetLayout != VK_NULL_HANDLE) {
+        vkDestroyDescriptorSetLayout(m_device, m_lightingSetLayout, nullptr);
+    }
+    if (m_sampler != VK_NULL_HANDLE) vkDestroySampler(m_device, m_sampler, nullptr);
     if (m_device != VK_NULL_HANDLE && m_commandPool != VK_NULL_HANDLE) {
         vkDestroyCommandPool(m_device, m_commandPool, nullptr);
     }
@@ -1085,11 +1283,14 @@ std::shared_ptr<IPipeline> VulkanDevice::CreateGraphicsPipeline(const PipelineDe
     VkPushConstantRange pcr{};
     pcr.stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
     pcr.offset = 0;
-    pcr.size = kPushConstantSize;
+    pcr.size = desc.lighting ? kLightingPushConstantSize : kPushConstantSize;
+    VkDescriptorSetLayout setLayout = desc.lighting ? GetLightingSetLayout() : VK_NULL_HANDLE;
     VkPipelineLayoutCreateInfo pl{};
     pl.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
     pl.pushConstantRangeCount = 1;
     pl.pPushConstantRanges = &pcr;
+    pl.setLayoutCount = desc.lighting ? 1u : 0u;
+    pl.pSetLayouts = desc.lighting ? &setLayout : nullptr;
     VkPipelineLayout layout = VK_NULL_HANDLE;
     if (vkCreatePipelineLayout(dev, &pl, nullptr, &layout) != VK_SUCCESS) {
         vkDestroyShaderModule(dev, vsModule, nullptr);

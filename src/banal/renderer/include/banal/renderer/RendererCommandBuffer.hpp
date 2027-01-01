@@ -42,6 +42,20 @@ public:
     virtual void Draw(u32 vertexCount, u32 instanceCount = 1) = 0;
     virtual void DrawIndexed(u32 indexCount, u32 instanceCount = 1) = 0;
     virtual void Dispatch(u32 groupX, u32 groupY = 1, u32 groupZ = 1) = 0;
+
+    // M12 lighting resources. slot is the descriptor-set binding; the null
+    // backend ignores them (its CPU shading path only runs shaderless
+    // pipelines), Vulkan binds them into descriptor set 0. SetPushConstantData
+    // supplies the bytes pushed at offset 32 for subsequent draws.
+    virtual void BindStorageBuffer(u32 slot, IBuffer* buffer) {
+        (void)slot; (void)buffer;
+    }
+    virtual void BindShaderResource(u32 slot, IResourceView* view) {
+        (void)slot; (void)view;
+    }
+    virtual void SetPushConstantData(const void* data, u32 size) {
+        (void)data; (void)size;
+    }
 };
 
 } // namespace banal::rhi

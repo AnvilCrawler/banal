@@ -15,8 +15,9 @@ enum class Format {
     RGBA8_UNORM,   // colour render target / screenshot
     BGRA8_UNORM,   // screenshot (DXGI order)
     RG8_UNORM,     // depth-normal prepass
-    R32_FLOAT,     // depth
+    R32_FLOAT,     // depth / shadow map (written as a colour attachment)
     R8_UNORM,      // single-channel (emission / AO)
+    RGBA16F,       // HDR colour target (M12 lighting stack)
 };
 
 inline u32 FormatBytesPerPixel(Format f) {
@@ -29,6 +30,8 @@ inline u32 FormatBytesPerPixel(Format f) {
             return 2;
         case Format::R8_UNORM:
             return 1;
+        case Format::RGBA16F:
+            return 8;
         default:
             return 0;
     }
@@ -41,6 +44,7 @@ inline const char* FormatName(Format f) {
         case Format::RG8_UNORM:   return "RG8_UNORM";
         case Format::R32_FLOAT:   return "R32_FLOAT";
         case Format::R8_UNORM:    return "R8_UNORM";
+        case Format::RGBA16F:     return "RGBA16F";
         default:                  return "Unknown";
     }
 }

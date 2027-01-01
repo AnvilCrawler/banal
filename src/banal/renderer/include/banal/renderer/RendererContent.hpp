@@ -135,6 +135,9 @@ struct PipelineDesc {
     MaterialDescriptor material;
     bool depthWrite = true;
     bool cullTriangle = false;
+    // M12 lighting pipeline: 96-byte push-constant range (material @0, extras
+    // @32) plus descriptor set 0 (shadow map, light buffer, scene colour, AO).
+    bool lighting = false;
 };
 
 // A created graphics pipeline (backend-specific). The command buffer binds it

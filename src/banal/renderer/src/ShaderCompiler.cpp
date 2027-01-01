@@ -26,11 +26,11 @@ const char* StageExtension(Shader::Stage stage) {
 
 const char* StageArg(Shader::Stage stage) {
     switch (stage) {
-        case Shader::Stage::Vertex:   return "vertex";
-        case Shader::Stage::Fragment: return "fragment";
-        case Shader::Stage::Compute:  return "compute";
+        case Shader::Stage::Vertex:   return "vert";
+        case Shader::Stage::Fragment: return "frag";
+        case Shader::Stage::Compute:  return "comp";
     }
-    return "fragment";
+    return "frag";
 }
 
 // Run a shell command, capturing combined stdout+stderr and the exit code.
@@ -122,7 +122,7 @@ std::optional<CompiledShader> CompileGLSLToSPIRV(Shader::Stage stage, const std:
     }
 
     std::string log;
-    const bool ok = (exe[0] == 'g' && exe[1] == 'l' && exe[2] == 's')
+    const bool ok = std::string(exe) == "glslc"
                         ? CompileWithGlslc(inGlsl, outSpv, &log)
                         : CompileWithGlslang(inGlsl, outSpv, stage, &log);
 

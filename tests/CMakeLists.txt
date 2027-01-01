@@ -118,7 +118,19 @@ target_compile_definitions(banal_renderer_tests PRIVATE
     BANAL_TEST_GOLDEN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/golden")
 target_link_libraries(banal_renderer_tests PRIVATE banalrenderer)
 
+# Renderer lighting stack (spec 06, milestone M12): structural null-backend
+# coverage plus a deterministic Vulkan/Lavapipe golden at test resolution.
+add_executable(banal_renderer_lighting_tests
+    test_main.cpp
+    test_renderer_lighting.cpp
+)
+target_include_directories(banal_renderer_lighting_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_compile_definitions(banal_renderer_lighting_tests PRIVATE
+    BANAL_TEST_GOLDEN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/golden")
+target_link_libraries(banal_renderer_lighting_tests PRIVATE banalrenderer)
+
 add_test(NAME renderer COMMAND banal_renderer_tests)
+add_test(NAME renderer_lighting COMMAND banal_renderer_lighting_tests)
 
 # Agent-control layer (spec 09, M9): command registry, JSON-RPC 2.0 framing,
 # authentication and the full request path through RpcServer. Headless.
@@ -185,6 +197,7 @@ foreach(banal_test_target IN ITEMS
         banal_physics_tests
         banal_editor_tests
         banal_renderer_tests
+        banal_renderer_lighting_tests
         banal_rpc_tests
         banal_export_tests
         banal_export_macos_tests

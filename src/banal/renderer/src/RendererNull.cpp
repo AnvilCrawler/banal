@@ -132,6 +132,9 @@ private:
         }
         const PipelineDesc& pd = m_pipeline->GetDesc();
         if (pd.renderTargetFormat != Format::RGBA8_UNORM) return;
+        // M12: pipelines carrying GLSL sources are shaded by the real backends;
+        // the null backend only runs the shaderless CPU rasterizer (goldens).
+        if (pd.vertexShader != nullptr || pd.fragmentShader != nullptr) return;
 
         const ResourceDesc& rd = m_renderTarget->GetDesc();
         const u32 w = rd.width;
