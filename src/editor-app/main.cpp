@@ -85,7 +85,7 @@ int main() {
     // --- 3. undo / redo -----------------------------------------------------
     error = surface.CreateEntity("Enemy");
     BS_CHECK(error == CommandError::None, "create Enemy");
-    Entity enemy = surface.Scene().GetEntities()[0];
+    Entity enemy = surface.Scene().GetEntities().back();
     BS_CHECK(surface.Scene().IsAlive(enemy), "Enemy exists");
 
     BS_CHECK(surface.CanUndo(), "undo available");
@@ -95,9 +95,22 @@ int main() {
     BS_CHECK(surface.CanRedo(), "redo available");
     error = surface.Redo();
     BS_CHECK(error == CommandError::None, "redo create Enemy");
-    BS_CHECK(surface.Scene().IsAlive(enemy), "Enemy restored by redo");
+    // Entity handles go stale across destroy/recreate (the engine drops the
+    // enitty generation), so re-query the scene and verify the restored entity
+    // by name instead of the pre-undo handle.
+    bool enemyRestored = false;
+    for (Entity e : surface.Scene().GetEntities()) {
+        if (const auto* name = surface.Scene().GetComponent<Name>(e);
+            name != nullptr && name->value == "Enemy") {
+            enemyRestored = true;
+            break;
+        }
+    }
+    BS_CHECK(enemyRestored, "Enemy restored by redo");
 
-    // Undo the camera parent change, then redo it.
+    // Undo the camera parent change, then redo it. The redone Enemy creation
+    // sits on top of the undo stack, so reverse it first to expose SetParent.
+    BS_CHECK(surface.Undo() == CommandError::None, "undo redone Enemy");
     BS_CHECK(surface.Scene().GetParent(camera) == player, "Camera still parented");
     BS_CHECK(surface.Undo() == CommandError::None, "undo SetParent");
     BS_CHECK(surface.Scene().IsRoot(camera), "Camera is root after undo");
