@@ -155,6 +155,8 @@ BS_TEST_CASE(macOS_moltenvk_required_missing_fails) {
     const fs::path root{BANAL_EXPORT_MACOS_TEST_DIR};
     const fs::path projectDir = root / "project-req";
     MakeProject(projectDir);
+    std::error_code ec;
+    fs::remove_all(root / "out-req", ec);  // fresh output: prior partial runs are not banal's to reuse
 
     ExportOptions options;
     options.projectDir = projectDir.generic_string();
@@ -176,6 +178,8 @@ BS_TEST_CASE(macOS_requires_runtime) {
     const fs::path root{BANAL_EXPORT_MACOS_TEST_DIR};
     const fs::path projectDir = root / "project-rt";
     MakeProject(projectDir);
+    std::error_code ec;
+    fs::remove_all(root / "out-rt", ec);
 
     ExportOptions options;
     options.projectDir = projectDir.generic_string();
@@ -194,6 +198,8 @@ BS_TEST_CASE(macOS_invalid_framework_fails) {
     const fs::path root{BANAL_EXPORT_MACOS_TEST_DIR};
     const fs::path projectDir = root / "project-fw";
     MakeProject(projectDir);
+    std::error_code ec;
+    fs::remove_all(root / "out-fw", ec);
 
     const fs::path notFramework = root / "not-a-framework";
     fs::create_directories(notFramework);  // exists, but no MoltenVK binary/plist

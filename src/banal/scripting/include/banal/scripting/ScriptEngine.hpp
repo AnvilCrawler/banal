@@ -214,6 +214,7 @@ private:
 
     i64 m_WatchdogBudget = kDefaultWatchdogBudget;
     i64 m_WatchdogSteps = 0;
+    int m_WatchdogThrowGap = 0;  // phase-drift offset grown after each throw
     bool m_WatchdogArmed = false;
 
     ReloadHandler m_ReloadHandler;

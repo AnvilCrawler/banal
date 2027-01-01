@@ -44,10 +44,10 @@ private:
             case '"': {
                 std::string s = parseString();
                 // Non-finite floats are serialized as quoted string tokens
-                // (bare inf/NaN is not valid JSON); restore them here.
-                if (s == "inf") return Json(std::numeric_limits<f64>::infinity());
-                if (s == "-inf") return Json(-std::numeric_limits<f64>::infinity());
-                if (s == "nan") return Json(std::numeric_limits<f64>::quiet_NaN());
+                // (bare inf/NaN is not valid JSON). They are restored at the
+                // point of use (Json::asFloat), NOT here: a quoted string
+                // must stay a string, so a legitimate entity name like
+                // "inf" survives a save/reload unchanged.
                 return Json(std::move(s));
             }
             case 't': case 'f': return parseBool();

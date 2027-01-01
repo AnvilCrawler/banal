@@ -396,6 +396,18 @@ BS_TEST_CASE(scripting_watchdog_covers_loop_shapes) {
     BS_CHECK(WatchdogStops("wd_after_wait.lua",
         "        banal.wait(0.05)\n"
         "        while true do end\n"));
+    // A loop that swallows the watchdog error with pcall and retries: the
+    // watchdog must keep throwing, not disarm after the first error.
+    // (Regression: the disarm-on-throw let exactly this script run free.)
+    BS_CHECK(WatchdogStops("wd_pcall_escape.lua",
+        "        while true do\n"
+        "            pcall(function() while true do end end)\n"
+        "        end\n"));
+    // Same escape through coroutine.resume: a dead-then-restarted thread must
+    // stay watched.
+    BS_CHECK(WatchdogStops("wd_resume_escape.lua",
+        "        local co = coroutine.create(function() while true do end end)\n"
+        "        while true do coroutine.resume(co) end\n"));
 }
 
 // --- coroutines -------------------------------------------------------------

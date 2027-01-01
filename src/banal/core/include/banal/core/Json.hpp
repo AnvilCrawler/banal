@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 #include <map>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <cmath>
@@ -47,7 +48,19 @@ public:
     // 1.0 dumped by an earlier build re-parses as an integer. Without the
     // coercion a whole-number float silently deserializes as zero.
     i64 asInt() const { return m_type == Type::Float ? static_cast<i64>(m_float) : m_int; }
-    f64 asFloat() const { return m_type == Type::Int ? static_cast<f64>(m_int) : m_float; }
+    f64 asFloat() const {
+        if (m_type == Type::Int) return static_cast<f64>(m_int);
+        if (m_type == Type::String) {
+            // Non-finite floats are written as the quoted tokens "inf",
+            // "-inf" and "nan" (JSON has no spelling for them). Convert them
+            // back here, at the point of use, so ordinary strings — entity
+            // names included — keep their string type.
+            if (m_string == "inf") return std::numeric_limits<f64>::infinity();
+            if (m_string == "-inf") return -std::numeric_limits<f64>::infinity();
+            if (m_string == "nan") return std::numeric_limits<f64>::quiet_NaN();
+        }
+        return m_float;
+    }
     const std::string& asString() const { return m_string; }
     std::string& asString() { return m_string; }
     std::vector<Json>& asArray() { return m_array; }

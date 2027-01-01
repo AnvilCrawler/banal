@@ -93,6 +93,17 @@ target_link_libraries(banal_physics_tests PRIVATE banalcore banalecs banalphysic
 
 add_test(NAME physics COMMAND banal_physics_tests)
 
+# Cross-module bug regressions (report-driven): gravity integration, undo
+# after destroy, JSON save/load fidelity, non-finite entity names.
+add_executable(banal_bug_tests
+    test_main.cpp
+    test_bugs.cpp
+)
+target_include_directories(banal_bug_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../" "${CMAKE_SOURCE_DIR}/src")
+target_link_directories(banal_bug_tests PRIVATE "${CMAKE_BINARY_DIR}/lib")
+target_link_libraries(banal_bug_tests PRIVATE banalcore banalecs banalphysics banaleditor)
+add_test(NAME bugs COMMAND banal_bug_tests)
+
 # banal/editor — the headless editor command/play-mode surface (M8).
 # Undoable command surface, undo/redo, selection, panel models and play-mode
 # isolation. Headless.
@@ -196,6 +207,19 @@ target_compile_definitions(banal_export_macos_tests PRIVATE
     BANAL_EXPORT_MACOS_TEST_DIR="${CMAKE_CURRENT_BINARY_DIR}/banal_export_macos_test")
 
 add_test(NAME export_macos COMMAND banal_export_macos_tests)
+
+# Report-driven export safety regressions: output onto a source folder, onto
+# a foreign folder, and the .app-named project must all be refused intact.
+add_executable(banal_export_selfcheck_tests
+    test_main.cpp
+    test_export_selfcheck.cpp
+)
+target_include_directories(banal_export_selfcheck_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(banal_export_selfcheck_tests PRIVATE banalcore banalecs banalasset banal_export)
+target_compile_definitions(banal_export_selfcheck_tests PRIVATE
+    BANAL_EXPORT_TEST_DIR="${CMAKE_CURRENT_BINARY_DIR}/banal_export_selfcheck")
+
+add_test(NAME export_selfcheck COMMAND banal_export_selfcheck_tests)
 
 
 

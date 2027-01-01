@@ -1,10 +1,15 @@
-#include <banal/ecs/include/banal/ecs/Scene.hpp>
-#include <banal/ecs/include/banal/ecs/Components.hpp>
+#include <banal/ecs/Scene.hpp>
+#include <banal/ecs/SceneSerializer.hpp>
+#include <banal/ecs/Components.hpp>
 #include <banal/physics/PhysicsSystem.hpp>
 #include <banal/editor/EditorCommandSurface.hpp>
 #include <banal/core/Json.hpp>
 #include <banal/core/Transform.hpp>
-#include <test_harness.hpp>
+#include "test_harness.hpp"
+#include <algorithm>
+#include <cmath>
+#include <string>
+#include <vector>
 
 BS_TEST_CASE(PhysicsGravityAccuracy) {
     banal::ecs::Scene scene;
@@ -26,14 +31,15 @@ BS_TEST_CASE(PhysicsGravityAccuracy) {
     }
     const auto* tf = scene.GetComponent<banal::ecs::Transform>(entity);
     BS_CHECK(tf != nullptr);
-    BS_CHECK(tf->position.y > 4.7f && tf->position.y < 5.1f);
+    BS_CHECK(tf->position.y > 4.7f);
+    BS_CHECK(tf->position.y < 5.1f);
 }
 
 BS_TEST_CASE(ScenePartialVectorWrite) {
     banal::ecs::Scene scene;
     auto e = scene.CreateEntity("entity");
     scene.AddComponent<banal::ecs::Transform>(e) = {{1.0f,2.0f,3.0f}, {0.0f,0.0f,0.0f,1.0f}, {1.0f,1.0f,1.0f}};
-    scene.SetComponentField(e, "Transform", "position.x", Json(9.0f));
+    scene.SetComponentField(e, "Transform", "position.x", banal::Json(9.0f));
     const auto* tf = scene.GetComponent<banal::ecs::Transform>(e);
     BS_CHECK(tf != nullptr);
     BS_CHECK_EQ(tf->position.x, 9.0f);
@@ -51,27 +57,61 @@ BS_TEST_CASE(SceneRenamePersistence) {
 }
 
 BS_TEST_CASE(EditorUndoCrashFix) {
-    banal::ecs::Scene scene;
-    banal::editor::EditorCommandSurface surface(&scene);
+    auto scene = banal::Ref<banal::ecs::Scene>::Create("Test");
+    banal::editor::EditorCommandSurface surface(scene);
+    banal::ecs::Scene& sc = *scene;
     auto err = surface.CreateEntity("Enemy");
     BS_CHECK(err == banal::editor::CommandError::None);
-    banal::ecs::Entity enemy = scene.GetEntities()[0];
-    BS_CHECK(scene.IsAlive(enemy));
-    err = surface.SetComponentFieldValue(enemy, "Transform", "position", Json({{"x",0.0f},{"y",0.0f},{"z",0.0f}}));
+    banal::ecs::Entity enemy = sc.GetEntities()[0];
+    BS_CHECK(sc.IsAlive(enemy));
+    err = surface.SetComponentFieldValue(enemy, "Transform", "position", banal::Json({{"x",0.0f},{"y",0.0f},{"z",0.0f}}));
     BS_CHECK(err == banal::editor::CommandError::None);
-    err = surface.DeleteEntity(enemy);
+    err = surface.DestroyEntity(enemy);
     BS_CHECK(err == banal::editor::CommandError::None);
-    BS_CHECK(!scene.IsAlive(enemy));
+    BS_CHECK(!sc.IsAlive(enemy));
     for (int i=0; i<3; ++i) {
         err = surface.Undo();
         BS_CHECK(err == banal::editor::CommandError::None);
     }
-    enemy = scene.GetEntities()[0];
-    BS_CHECK(scene.IsAlive(enemy));
-    const auto* tf = scene.GetComponent<banal::ecs::Transform>(enemy);
+    enemy = sc.GetEntities()[0];
+    BS_CHECK(sc.IsAlive(enemy));
+    const auto* tf = sc.GetComponent<banal::ecs::Transform>(enemy);
     BS_CHECK(tf != nullptr);
     BS_CHECK_EQ(tf->position.x, 0.0f);
     BS_CHECK_EQ(tf->position.y, 0.0f);
     BS_CHECK_EQ(tf->position.z, 0.0f);
+}
+
+BS_TEST_CASE(NonFiniteWordsAsEntityNamesSurviveSaveLoad) {
+    // The non-finite JSON tokens ("inf", "-inf", "nan") must not eat entity
+    // names: a string stays a string. Regression for the fix that moved the
+    // token restoration from the parser to Json::asFloat.
+    banal::ecs::Scene scene("Tokens");
+    scene.CreateEntity("inf");
+    scene.CreateEntity("-inf");
+    scene.CreateEntity("nan");
+    const std::string json = banal::ecs::SceneSerializer::SaveToString(scene);
+    const auto loaded = banal::ecs::SceneSerializer::LoadFromString(json, nullptr);
+    BS_CHECK(loaded != nullptr);
+    const auto entities = loaded->GetEntities();
+    BS_CHECK_EQ(entities.size(), static_cast<std::size_t>(3));
+    std::vector<std::string> names;
+    for (const auto& e : entities) names.push_back(loaded->GetComponent<banal::ecs::Name>(e)->value);
+    BS_CHECK(std::find(names.begin(), names.end(), "inf") != names.end());
+    BS_CHECK(std::find(names.begin(), names.end(), "-inf") != names.end());
+    BS_CHECK(std::find(names.begin(), names.end(), "nan") != names.end());
+}
+
+BS_TEST_CASE(NonFiniteFloatFieldsStillRoundTrip) {
+    // While strings stay strings, component float fields holding the quoted
+    // non-finite tokens must still deserialize to real infinity/NaN.
+    const banal::Json parsed = banal::Json::parse(R"({"position":{"x":"inf","y":"-inf","z":"nan"}})");
+    banal::Transform tf{};
+    const banal::TypeReflection* refl = ::g_reflected<banal::Transform>;
+    BS_CHECK(refl != nullptr);
+    ::banal::DeserializeInto(&tf, *refl, parsed);
+    BS_CHECK(std::isinf(tf.position.x)); BS_CHECK(tf.position.x > 0.0f);
+    BS_CHECK(std::isinf(tf.position.y)); BS_CHECK(tf.position.y < 0.0f);
+    BS_CHECK(std::isnan(tf.position.z));
 }
 

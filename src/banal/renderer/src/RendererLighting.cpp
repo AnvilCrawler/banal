@@ -109,7 +109,10 @@ Mat4 MakeCameraViewProj() {
 // ---------------------------------------------------------------------------
 
 std::vector<u8> PackLightBuffer(const std::vector<Light>& lights) {
-	std::vector<u8> bytes(kLightHeaderBytes + lights.size() * kLightRecordBytes, 0u);
+	// Clamp to the capacity the scene block and shader actually provide:
+	// more lights than kMaxLights must never grow the buffer past it.
+	const std::size_t count = lights.size() < kMaxLights ? lights.size() : kMaxLights;
+	std::vector<u8> bytes(kLightHeaderBytes + count * kLightRecordBytes, 0u);
 	auto putU32 = [&bytes](u32 byteOffset, u32 value) {
 		bytes[byteOffset] = static_cast<u8>(value & 0xFFu);
 		bytes[byteOffset + 1u] = static_cast<u8>((value >> 8) & 0xFFu);
@@ -122,8 +125,8 @@ std::vector<u8> PackLightBuffer(const std::vector<Light>& lights) {
 		}
 	};
 
-	putU32(0, static_cast<u32>(lights.size()));
-	for (std::size_t i = 0; i < lights.size(); ++i) {
+	putU32(0, static_cast<u32>(count));
+	for (std::size_t i = 0; i < count; ++i) {
 		const Light& light = lights[i];
 		const u32 base = kLightHeaderBytes + static_cast<u32>(i) * kLightRecordBytes;
 		const Vec3 pos = light.type == LightType::Point ? light.position : Vec3{0.0f, 0.0f, 0.0f};

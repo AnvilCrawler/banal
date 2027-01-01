@@ -193,9 +193,34 @@ void ScriptEngine::WatchdogHook(lua_State* L, lua_Debug* /*where*/) {
     }
     engine->m_WatchdogSteps += kWatchdogGranularity;
     if (engine->m_WatchdogSteps > engine->m_WatchdogBudget) {
-        // Disarm first: the error below unwinds, and the hook fires again on the
-        // way out. The budget is per call, so the next call gets a fresh one.
-        engine->m_WatchdogArmed = false;
+        // Stay armed: the budget is per call, so it re-arms at the next
+        // ArmWatchdog. Disarming here (as this once did) let any script that
+        // catches the error with pcall/coroutine.resume escape the watchdog
+        // entirely and spin forever: after the first swallowed error the VM
+        // ran completely unwatched for the rest of the call.
+        //
+        // The throw also has to survive *catchers*. A script like
+        //     while true do pcall(function() while true do end end) end
+        // spins ~1000x more inside the pcall than outside it, so a hook
+        // counting a fixed number of instructions always raises inside the
+        // caught body: every throw is swallowed and nothing progresses — a
+        // livelock where the engine still hangs (the original bug report).
+        // Grow the firing interval by one instruction after each throw: the
+        // raise point then drifts across the loop's phase and lands on an
+        // instruction outside the catchers within a few hundred throws,
+        // unwinding to the driver, which reports the script and stops it.
+        // The gap must sweep *below* the loop body's length: after a caught
+        // throw the hook re-arms right after the pcall, so an interval that
+        // is always longer than the loop's non-caught portion can only ever
+        // fire inside the caught body again — that was the livelock. A gap
+        // that cycles through 1..2000 inevitably fires while the VM is
+        // outside the catchers; the throw then unwinds past them and the
+        // driver reports the script and moves on. The script may re-enter
+        // its loop next frame, but each frame is bounded, which is exactly
+        // what a watchdog guarantees.
+        int gap = 1 + (engine->m_WatchdogThrowGap =
+                           (engine->m_WatchdogThrowGap + 1) % (4 * kWatchdogGranularity));
+        lua_sethook(L, &ScriptEngine::WatchdogHook, LUA_MASKCOUNT, gap);
         luaL_error(L, "watchdog: script exceeded %d Lua instructions in one call",
                    static_cast<int>(engine->m_WatchdogBudget));
     }

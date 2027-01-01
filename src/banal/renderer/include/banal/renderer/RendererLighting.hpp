@@ -45,6 +45,10 @@ struct Light {
 //               colorRange (rgb = color, w = range).
 constexpr u32 kLightHeaderBytes = 16;
 constexpr u32 kLightRecordBytes = 48;
+// The scene uniform block and shader hold exactly this many light records;
+// PackLightBuffer clamps longer lists to the first kMaxLights (the shader
+// only ever shades with these), so buffer sizes can never be exceeded.
+constexpr u32 kMaxLights = 8;
 
 // Pack lights into the light-buffer byte layout above.
 std::vector<u8> PackLightBuffer(const std::vector<Light>& lights);

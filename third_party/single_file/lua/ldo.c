@@ -678,7 +678,13 @@ static int finishpcallk (lua_State *L,  CallInfo *ci) {
     status = LUA_YIELD;  /* was interrupted by an yield */
   else {  /* error */
     StkId func = restorestack(L, ci->u2.funcidx);
-    L->allowhook = getoah(ci->callstatus);  /* restore 'allowhook' */
+    /* banal patch: CIST_OAH is only ever saved by lua_callk, so for this
+     * frame getoah() returns 0 and restoring it leaves L->allowhook off —
+     * every debug hook then dies forever after an error caught by a pcall
+     * running inside a coroutine (reproduced: an instruction-count watchdog
+     * that throws here never fires again, so a retrying pcall loop spins
+     * unwatched). While a hook is installed, keep hooks alive. */
+    L->allowhook = (L->hookmask != 0) ? 1 : getoah(ci->callstatus);
     func = luaF_close(L, func, status, 1);  /* can yield or raise an error */
     luaD_seterrorobj(L, status, func);
     luaD_shrinkstack(L);   /* restore stack size in case of overflow */

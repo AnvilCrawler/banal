@@ -362,6 +362,51 @@ void WriteMacOSLauncher(const fs::path& macosDir, const std::string& gameName) {
 // Build the macOS .app bundle. Shares validation, collection and packing with
 // the flat layout; the platform-specific steps (bundle dirs, Info.plist, PkgInfo,
 // launcher, framework copy, runtime resources) follow.
+namespace {
+
+// True when `path` equals `ancestor` or lies beneath it (component-wise).
+bool IsUnderOrEqual(const fs::path& path, const fs::path& ancestor) {
+    auto p = path.begin();
+    auto a = ancestor.begin();
+    for (; p != path.end() && a != ancestor.end(); ++p, ++a) {
+        if (*p != *a) return false;
+    }
+    return a == ancestor.end();
+}
+
+// True when `dir` is output this exporter produced before (flat layout or
+// .app bundle). Only prior-export directories are ever replaced, so an
+// arbitrary existing folder — the project's Assets/, or any unrelated
+// directory — is never wiped by an export.
+bool IsPriorExport(const fs::path& dir) {
+    std::error_code ec;
+    return fs::exists(dir / "game.manifest.json", ec) ||
+           fs::exists(dir / "Contents" / "Resources" / "game.manifest.json", ec);
+}
+
+// Guard run before remove_all(dir) on any export destination. Refuses when
+// the project itself lies at or below the destination (it would be wiped),
+// and when the destination is a non-empty directory the exporter did not
+// create (its contents would be deleted without warning).
+bool DestinationSafeToRemove(const fs::path& dir, const fs::path& projectDir,
+                             std::string* why) {
+    std::error_code ec;
+    const fs::path dirCanon = fs::weakly_canonical(dir, ec);
+    const fs::path projectCanon = fs::weakly_canonical(projectDir, ec);
+    if (IsUnderOrEqual(projectCanon, dirCanon)) {
+        *why = "export destination overlaps project directory; aborting";
+        return false;
+    }
+    if (fs::exists(dirCanon, ec) && !fs::is_empty(dirCanon, ec) && !IsPriorExport(dirCanon)) {
+        *why = "export destination is an existing non-export directory; refusing to replace: " +
+               dir.generic_string();
+        return false;
+    }
+    return true;
+}
+
+} // namespace
+
 ExportResult ExportMacOSBundle(const ExportOptions& options) {
     ExportResult result;
     result.platformMacOS = true;
@@ -393,7 +438,15 @@ ExportResult ExportMacOSBundle(const ExportOptions& options) {
         return result;
     }
 
+    // Refuse a bundle that would wipe the project (e.g. exporting a project
+    // folder named X.app as "X" into its own parent) or replace an existing
+    // directory this exporter did not create, then start from a clean bundle.
     std::error_code ec;
+    std::string refuseReason;
+    if (!DestinationSafeToRemove(bundle, options.projectDir, &refuseReason)) {
+        result.message = refuseReason;
+        return result;
+    }
     fs::remove_all(bundle, ec);
     ec.clear();
     fs::create_directories(macosDir, ec);
@@ -612,24 +665,17 @@ ExportResult ExportProject(const ExportOptions& options) {
 
     std::error_code ec;
     // Collect exportable files BEFORE deleting any output, so a failed export
-    // never destroys prior output. Also refuse a destination whose gameDir is
-    // the project directory itself or an ancestor of it: remove_all(gameDir)
-    // would then delete the project. (A gameDir strictly inside projectDir is
-    // fine — only that subdirectory is replaced.)
+    // never destroys prior output. Refuse any destination that would wipe the
+    // project (the project sits at/under gameDir) or that is an existing
+    // directory the exporter did not create — including the project's own
+    // source folders such as Assets/. (A gameDir strictly inside projectDir
+    // is fine only when it is prior export output; then only that
+    // subdirectory is replaced.)
     std::vector<CollectedFile> files;
     CollectFiles(projectDir, gameDir, files);
-    const fs::path projectCanon = fs::weakly_canonical(projectDir);
-    const fs::path gameCanon = fs::weakly_canonical(gameDir);
-    auto underOrEqual = [](const fs::path& path, const fs::path& ancestor) {
-        auto p = path.begin();
-        auto a = ancestor.begin();
-        for (; p != path.end() && a != ancestor.end(); ++p, ++a) {
-            if (*p != *a) return false;
-        }
-        return a == ancestor.end();
-    };
-    if (underOrEqual(projectCanon, gameCanon)) {
-        result.message = "export destination overlaps project directory; aborting";
+    std::string refuseReason;
+    if (!DestinationSafeToRemove(gameDir, projectDir, &refuseReason)) {
+        result.message = refuseReason;
         return result;
     }
     fs::remove_all(gameDir, ec);

@@ -244,6 +244,36 @@ BS_TEST_CASE(PackLightBufferLayout) {
     BS_CHECK(std::fabs(readF32(rec1 + 44) - 4.0f) < 1e-5f);    // range
 }
 
+BS_TEST_CASE(PackLightBufferClampsToCapacity) {
+    // Regression: more lights than the scene block/shader capacity used to
+    // grow the light buffer past kSceneBufferBytes, so PackSceneBuffer's
+    // memcpy wrote past its end. 22 lights must clamp to the first
+    // kMaxLights and stay within the fixed scene block.
+    std::vector<Light> lights;
+    for (int i = 0; i < 22; ++i) {
+        Light point;
+        point.type = LightType::Point;
+        point.position = Vec3{static_cast<f32>(i), 1.0f, 0.0f};
+        point.color = Color{1.0f, 1.0f, 1.0f, 1.0f};
+        point.intensity = 1.0f;
+        point.range = 4.0f;
+        lights.push_back(point);
+    }
+    const std::vector<u8> packed = PackLightBuffer(lights);
+    BS_CHECK_EQ(packed.size(),
+                static_cast<std::size_t>(kLightHeaderBytes + kMaxLights * kLightRecordBytes));
+    BS_CHECK_EQ(static_cast<u32>(packed[0]), kMaxLights);  // header reports the clamped count
+
+    const std::vector<u8> scene = PackSceneBuffer(lights, Mat4{}, Mat4{}, Vec4{}, Vec4{});
+    BS_CHECK_EQ(scene.size(), static_cast<std::size_t>(kSceneBufferBytes));
+    // The eighth record is the last one packed (the 22nd is dropped): its
+    // position.x must be 7, never 21.
+    const u8* last = packed.data() + kLightHeaderBytes + (kMaxLights - 1u) * kLightRecordBytes;
+    f32 x = 0.0f;
+    std::memcpy(&x, last, sizeof(x));
+    BS_CHECK(std::fabs(x - 7.0f) < 1e-5f);
+}
+
 BS_TEST_CASE(Mat4Helpers) {
     Mat4 identity = Mat4::Identity();
     BS_CHECK(std::fabs(identity.m[0] - 1.0f) < 1e-6f);

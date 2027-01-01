@@ -149,3 +149,102 @@ BS_TEST_CASE(run_bat_is_ascii_crlf) {
         }
     }
 }
+// ---------------------------------------------------------------------------
+// Destination guards: export must never delete files it did not create.
+// ---------------------------------------------------------------------------
+namespace {
+std::size_t CountFiles(const fs::path& dir) {
+    std::error_code ec;
+    if (!fs::exists(dir, ec)) return 0;
+    std::size_t n = 0;
+    for (auto it = fs::recursive_directory_iterator(dir, fs::directory_options::skip_permission_denied, ec);
+         !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+        if (it->is_regular_file(ec)) ++n;
+    }
+    return n;
+}
+} // namespace
+
+// --out MyGame --game Assets: pointing the output onto the project's own
+// Assets/ folder must be refused; the assets survive.
+BS_TEST_CASE(export_onto_source_folder_is_refused) {
+    const fs::path root = fs::temp_directory_path() / "banal_export_guard_assets";
+    const fs::path projectDir = root / "MyGame";
+    MakeProject(projectDir);
+    const std::size_t before = CountFiles(projectDir);
+
+    ExportOptions options;
+    options.projectDir = projectDir.generic_string();
+    // gameDir = outputDir / gameName == projectDir / Assets
+    options.outputDir = projectDir.generic_string();
+    options.gameName = "Assets";
+    options.runSmokeTest = false;
+
+    const ExportResult result = ExportProject(options);
+    BS_CHECK(!result.ok);
+    BS_CHECK(CountFiles(projectDir) >= before);
+    fs::remove_all(root);
+}
+
+// Exporting onto any existing unrelated folder must refuse, not delete.
+BS_TEST_CASE(export_onto_foreign_folder_is_refused) {
+    const fs::path root = fs::temp_directory_path() / "banal_export_guard_foreign";
+    const fs::path projectDir = root / "MyGame";
+    MakeProject(projectDir);
+    const fs::path foreign = root / "holiday_photos";
+    WriteFile(foreign / "beach.txt", "sand");
+    WriteFile(foreign / "sub" / "sunset.txt", "sun");
+    const std::size_t foreignBefore = CountFiles(foreign);
+
+    ExportOptions options;
+    options.projectDir = projectDir.generic_string();
+    options.outputDir = root.generic_string();
+    options.gameName = "holiday_photos";
+    options.runSmokeTest = false;
+
+    const ExportResult result = ExportProject(options);
+    BS_CHECK(!result.ok);
+    BS_CHECK_EQ(CountFiles(foreign), foreignBefore);
+    fs::remove_all(root);
+}
+
+// macOS: a project folder named X.app exported as "X" into its own parent
+// would make the bundle path equal the project path. Must refuse intact.
+BS_TEST_CASE(mac_export_onto_app_named_project_is_refused) {
+    const fs::path root = fs::temp_directory_path() / "banal_export_guard_appbundle";
+    const fs::path projectDir = root / "MyGame.app";
+    MakeProject(projectDir);
+    const std::size_t before = CountFiles(projectDir);
+
+    ExportOptions options;
+    options.projectDir = projectDir.generic_string();
+    options.outputDir = root.generic_string();
+    options.gameName = "MyGame";
+    options.platform = Platform::MacOS;
+    options.runSmokeTest = false;
+
+    const ExportResult result = ExportProject(options);
+    BS_CHECK(!result.ok);
+    BS_CHECK_EQ(CountFiles(projectDir), before);
+    fs::remove_all(root);
+}
+
+// A legitimate re-export over prior export output must still work.
+BS_TEST_CASE(export_over_prior_export_still_succeeds) {
+    const fs::path root = fs::temp_directory_path() / "banal_export_guard_reexport";
+    const fs::path projectDir = root / "MyGame";
+    MakeProject(projectDir);
+
+    ExportOptions options;
+    options.projectDir = projectDir.generic_string();
+    options.outputDir = (root / "out").generic_string();
+    options.gameName = "ExportGame";
+    options.runSmokeTest = false;
+
+    const ExportResult first = ExportProject(options);
+    BS_CHECK(first.ok);
+    const ExportResult second = ExportProject(options);
+    BS_CHECK(second.ok);
+    BS_CHECK(fs::exists(root / "out" / "ExportGame" / "game.manifest.json"));
+    fs::remove_all(root);
+}
