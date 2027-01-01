@@ -391,6 +391,11 @@ public:
     }
 
     CommandError Undo() override {
+        // The entity may have been destroyed after this command was recorded;
+        // undoing against a dead handle is a safe no-op, not an error.
+        if (!m_scene.IsAlive(m_entity)) {
+            return m_error;
+        }
         if (!m_scene.SetComponentField(m_entity, m_componentName, m_fieldName, m_oldValue)) {
             SetError(CommandError::Unknown);
             return m_error;
