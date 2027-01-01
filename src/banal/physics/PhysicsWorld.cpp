@@ -14,14 +14,24 @@ void PhysicsWorld::reset() {
 }
 
 void PhysicsWorld::sync(banal::ecs::Scene& scene) {
+    // Carry velocity across frames. pull() only writes position back into
+    // Transform, so the simulated velocity lives here; re-seeding it from
+    // rb.initialVelocity on every sync would reset it each frame and gravity
+    // would never accumulate (a free fall would creep instead of accelerating).
+    std::unordered_map<u32, Vec3> previousVelocity;
+    previousVelocity.reserve(mBodies.size());
+    for (const auto& [id, body] : mBodies) {
+        previousVelocity.emplace(id, body.velocity);
+    }
     mBodies.clear();
     // Every entity that participates in physics carries Transform + RigidBody +
     // Collider. Read them in one pass so the sim state tracks the scene.
     scene.ForEach<ecs::Transform, ecs::RigidBody, ecs::Collider>(
-        [this](ecs::Entity entity, const ecs::Transform& tf, const ecs::RigidBody& rb, const ecs::Collider& col) {
+        [this, &previousVelocity](ecs::Entity entity, const ecs::Transform& tf, const ecs::RigidBody& rb, const ecs::Collider& col) {
             SimBody body;
             body.position = tf.position;
-            body.velocity = rb.initialVelocity;
+            auto carried = previousVelocity.find(entity.GetId());
+            body.velocity = (carried != previousVelocity.end()) ? carried->second : rb.initialVelocity;
             body.dynamic = rb.bodyType == ecs::BodyType::Dynamic;
             body.restitution = col.restitution;
             body.radius = col.radius;
