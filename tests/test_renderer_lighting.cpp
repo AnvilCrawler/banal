@@ -330,12 +330,29 @@ BS_TEST_CASE(VulkanLightingGolden) {
     const std::filesystem::path dir = GoldenDirectory();
     bool found = false;
     std::vector<u8> golden = LoadGoldenBytes(dir, "vulkan_lighting.bin", &found);
-    if (!found || UpdateGoldensRequested()) {
+    if (UpdateGoldensRequested()) {
         SaveGoldenBytes(dir, "vulkan_lighting.bin", framebuffer);
         BS_CHECK(true);
         return;
     }
+    // A missing golden is a test failure, not an invitation to author one
+    // silently: CI must never grade its own homework.
+    BS_CHECK(found);
+    if (!found) return;
     BS_CHECK_EQ(framebuffer.size(), golden.size());
+    // A reference image must actually contain the scene: reject flat goldens
+    // (e.g. an all-black render committed as "expected") by checking the
+    // reference itself carries colour variation in its RGB channels.
+    {
+        u8 lo = 255, hi = 0;
+        for (std::size_t i = 0; i + 3 < golden.size(); i += 4) {
+            for (std::size_t c = 0; c < 3; ++c) {
+                lo = golden[i + c] < lo ? golden[i + c] : lo;
+                hi = golden[i + c] > hi ? golden[i + c] : hi;
+            }
+        }
+        BS_CHECK(static_cast<u32>(hi) - static_cast<u32>(lo) > 16u);
+    }
     BS_CHECK(MaxByteDifference(framebuffer, golden) <= 8u);
 }
 #endif

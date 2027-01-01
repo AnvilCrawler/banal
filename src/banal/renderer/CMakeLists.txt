@@ -29,7 +29,17 @@ option(BS_RENDERER_WINDOWING "Enable windowing and swapchain support" OFF)
 if(BS_RENDERER_WINDOWING)
   target_compile_definitions(banalrenderer PUBLIC BS_RENDERER_WINDOWING=1)
   target_sources(banalrenderer PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/RendererWindowGlfw.cpp")
-  find_package(glfw3 CONFIG REQUIRED HINTS "$ENV{CONDA_PREFIX}/lib/cmake" "$ENV{CONDA_PREFIX}")
+  find_package(glfw3 CONFIG QUIET HINTS "$ENV{CONDA_PREFIX}/lib/cmake" "$ENV{CONDA_PREFIX}")
+  if(NOT glfw3_FOUND)
+    # Distro packaging (libglfw3-dev) ships no CONFIG file; resolve it manually.
+    find_path(GLFW3_INCLUDE_DIR GLFW/glfw3.h REQUIRED)
+    find_library(GLFW3_LIBRARY NAMES glfw3 glfw REQUIRED)
+    add_library(glfw UNKNOWN IMPORTED)
+    set_target_properties(glfw PROPERTIES
+      IMPORTED_LOCATION "${GLFW3_LIBRARY}"
+      INTERFACE_INCLUDE_DIRECTORIES "${GLFW3_INCLUDE_DIR}")
+    set(glfw3_FOUND TRUE)
+  endif()
   target_link_libraries(banalrenderer PUBLIC glfw)
   message(STATUS "banal/renderer: windowing enabled (GLFW ${glfw3_VERSION})")
 endif()

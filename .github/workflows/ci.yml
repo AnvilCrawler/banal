@@ -24,7 +24,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential cmake ninja-build
+          sudo apt-get install -y build-essential cmake ninja-build glslang-tools
 
       - name: Configure
         run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DBS_RENDERER_VULKAN=OFF
@@ -65,12 +65,37 @@ jobs:
         run: ./scripts/coverage.sh build-coverage
 
   vulkan-lavapipe:
-    name: Vulkan / Lavapipe (future self-hosted)
-    runs-on: [self-hosted]
-    if: false
+    name: Vulkan + windowing (Lavapipe)
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Future validation placeholder
-        run: echo "Enable this job on a self-hosted runner with Mesa Lavapipe and -DBS_RENDERER_VULKAN=ON."
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake ninja-build glslang-tools \
+            libvulkan-dev mesa-vulkan-drivers libglfw3-dev xvfb
+
+      - name: Start Xvfb (GLFW windows need a display)
+        run: |
+          Xvfb :99 -screen 0 1280x720x24 &
+          echo "DISPLAY=:99" >> "$GITHUB_ENV"
+
+      - name: Configure (Vulkan + windowing + ImGui, CPU driver)
+        env:
+          VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+          VK_DRIVER_FILES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+        run: >
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
+          -DBS_RENDERER_VULKAN=ON -DBS_RENDERER_WINDOWING=ON -DBS_EDITOR_IMGUI=ON
+
+      - name: Build
+        run: cmake --build build -j "$(nproc)"
+
+      - name: Run all tests
+        env:
+          VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+          VK_DRIVER_FILES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+        run: ctest --test-dir build --output-on-failure
+
