@@ -18,6 +18,7 @@ enum class Format {
     R32_FLOAT,     // depth / shadow map (written as a colour attachment)
     R8_UNORM,      // single-channel (emission / AO)
     RGBA16F,       // HDR colour target (M12 lighting stack)
+    D32_FLOAT,     // depth attachment / shadow map (real D32S depth aspect)
 };
 
 inline u32 FormatBytesPerPixel(Format f) {
@@ -32,6 +33,8 @@ inline u32 FormatBytesPerPixel(Format f) {
             return 1;
         case Format::RGBA16F:
             return 8;
+        case Format::D32_FLOAT:
+            return 4;
         default:
             return 0;
     }
@@ -45,6 +48,7 @@ inline const char* FormatName(Format f) {
         case Format::R32_FLOAT:   return "R32_FLOAT";
         case Format::R8_UNORM:    return "R8_UNORM";
         case Format::RGBA16F:     return "RGBA16F";
+        case Format::D32_FLOAT:   return "D32_FLOAT";
         default:                  return "Unknown";
     }
 }

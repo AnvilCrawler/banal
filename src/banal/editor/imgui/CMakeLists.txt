@@ -35,7 +35,9 @@ target_link_libraries(banaleditorimgui
         banalcore
         banalecs
         banaleditor
-    PRIVATE
+        # PUBLIC: consumers (banalEditor, banal_imgui_tests) include
+        # RendererDevice.hpp / vulkan headers for EditorHost; the renderer
+        # propagates its Vulkan/GLFW include dirs and libraries transitively.
         banalrenderer
 )
 

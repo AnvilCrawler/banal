@@ -73,8 +73,20 @@ struct ExportResult {
 
 ExportResult ExportProject(const ExportOptions& options);
 
-// Returns the runtime executable next to the running executable (Linux/macOS
-// helper). Empty when detection fails.
+// Returns the runtime executable next to the running executable. Composed of
+// the two steps below; empty when detection fails.
 std::string DefaultRuntimePath();
+
+// Absolute path of the running executable, or empty on platforms without a
+// reliable self-path query (/proc/self/exe on Linux, _NSGetExecutablePath +
+// realpath on macOS).
+std::string CurrentExecutablePath();
+
+// Pure path logic for DefaultRuntimePath: given the executable's own path,
+// find the "banalRuntime" sibling (build tree and .app bundle layouts both
+// keep the two binaries in one directory), falling back to the bundle's
+// Contents/MacOS/ directory. Split out so tests can feed it any platform's
+// path layout.
+std::string ResolveRuntimePath(const std::string& selfExePath);
 
 } // namespace banal::export_

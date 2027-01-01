@@ -2,6 +2,7 @@
 #include <banal/renderer/RendererLighting.hpp>
 
 #include <cmath>
+#include <cstring>
 
 namespace banal::rhi {
 
@@ -86,11 +87,21 @@ Vec4 Mat4::TransformPoint(const Vec4& p) const {
 
 Mat4 MakeLightViewProj(const Vec3& sunDirection, f32 orthoSize, f32 nearZ, f32 farZ) {
 	const Vec3 dir = Normalize(sunDirection);
-	const Vec3 eye = dir * -farZ;
+	// Sit the eye mid-way between the near and far planes so the origin — and
+	// the scene around it — is comfortably inside the shadow volume.
+	const Vec3 eye = dir * (-0.5f * (nearZ + farZ));
 	const Vec3 up = std::fabs(dir.y) > 0.9f ? Vec3{0.0f, 0.0f, 1.0f} : Vec3{0.0f, 1.0f, 0.0f};
 	const Mat4 view = Mat4::LookAt(eye, Vec3{0.0f, 0.0f, 0.0f}, up);
 	const Mat4 proj = Mat4::Ortho(-orthoSize, orthoSize, -orthoSize, orthoSize, nearZ, farZ);
 	return proj.Multiply(view);
+}
+
+Mat4 MakeCameraViewProj() {
+	const Mat4 proj = Mat4::Ortho(-kLightingCameraOrthoSize, kLightingCameraOrthoSize,
+	                              -kLightingCameraOrthoSize, kLightingCameraOrthoSize,
+	                              kLightingCameraNear, kLightingCameraFar);
+	return proj.Multiply(
+	    Mat4::LookAt(kLightingCameraEye, kLightingCameraCenter, Vec3{0.0f, 1.0f, 0.0f}));
 }
 
 // ---------------------------------------------------------------------------
@@ -133,247 +144,364 @@ std::vector<u8> PackLightBuffer(const std::vector<Light>& lights) {
 }
 
 // ---------------------------------------------------------------------------
-// GLSL sources (runtime-compiled to SPIR-V by ShaderCompiler).
+// Scene uniform block (descriptor binding 1, std430) — what every lighting
+// pass reads: the light records plus the two projections and the camera frame
+// parameters the depth-based passes (GTAO) need to un-project.
 // ---------------------------------------------------------------------------
 
-const char* ShadowDepthVertexGLSL() {
-	return R"GLSL(#version 450
+std::vector<u8> PackSceneBuffer(const std::vector<Light>& lights, const Mat4& viewProj,
+                                const Mat4& lightViewProj, const Vec4& camera,
+                                const Vec4& viewDir) {
+    std::vector<u8> bytes(kSceneBufferBytes, 0u);
+    const std::vector<u8> lightBytes = PackLightBuffer(lights);
+    std::memcpy(bytes.data(), lightBytes.data(), lightBytes.size());
+    std::memcpy(bytes.data() + kSceneViewProjOffset, viewProj.m, sizeof(viewProj));
+    std::memcpy(bytes.data() + kSceneLightViewProjOffset, lightViewProj.m, sizeof(lightViewProj));
+    const f32 cameraData[4] = {camera.x, camera.y, camera.z, camera.w};
+    const f32 dirData[4] = {viewDir.x, viewDir.y, viewDir.z, viewDir.w};
+    std::memcpy(bytes.data() + kSceneCameraOffset, cameraData, sizeof(cameraData));
+    std::memcpy(bytes.data() + kSceneViewDirOffset, dirData, sizeof(dirData));
+    return bytes;
+}
+
+// ---------------------------------------------------------------------------
+// GLSL sources (runtime-compiled to SPIR-V by ShaderCompiler).
+//
+// One VkDescriptorSet per pass (binding 0 shadow map, 1 scene block, 2 scene
+// colour or depth, 3 AO) plus a 96-byte push range (material @0, pass params
+// @32). The camera and sun projections arrive through the scene block, so the
+// shadow pass and the main pass are two real passes over the same geometry.
+// ---------------------------------------------------------------------------
+
+std::string SceneBlockGLSL() {
+    return "layout(set = 0, binding = 1) buffer SceneBlock {\n"
+           "    uvec4 uCount;         // x = light count\n"
+           "    vec4  uLights[24];    // up to 8 records of 3 vec4 (PackLightBuffer layout)\n"
+           "    mat4  uViewProj;      // world -> clip, camera\n"
+           "    mat4  uLightViewProj; // world -> clip, sun\n"
+           "    vec4  uCamera;        // (ortho half size, near, far, texel size)\n"
+           "    vec4  uViewDir;       // world-space direction towards the camera\n"
+           "};\n";
+}
+
+std::string ShadowDepthVertexGLSL() {
+    return R"GLSL(#version 450
 layout(location = 0) in vec3 aPos;
-layout(push_constant) uniform PushShadow { vec4 pad; vec4 params; mat4 lightViewProj; } push;
+layout(location = 1) in vec3 aNormal;
+layout(location = 2) in vec2 aUv;
+)GLSL" + SceneBlockGLSL() + R"GLSL(
 void main() {
-	gl_Position = push.lightViewProj * vec4(aPos, 1.0);
+    vec4 clip = uLightViewProj * vec4(aPos, 1.0);
+    // The C++ projections are GL-style (clip z in [-1,1]); Vulkan's depth range
+    // is [0,1], so remap before rasterisation writes the depth map.
+    clip.z = clamp(clip.z * 0.5 + 0.5 * clip.w, 0.0, clip.w);
+    gl_Position = clip;
 }
 )GLSL";
 }
 
 const char* ShadowDepthFragmentGLSL() {
-	return R"GLSL(#version 450
-layout(location = 0) out float oDepth;
-void main() {
-	oDepth = gl_FragCoord.z;
-}
+    return R"GLSL(#version 450
+// Depth-only subpass: no colour attachment, the depth map is the output.
+void main() {}
 )GLSL";
 }
 
-const char* LightingMainVertexGLSL() {
-	return R"GLSL(#version 450
+std::string LightingMainVertexGLSL() {
+    return R"GLSL(#version 450
 layout(location = 0) in vec3 aPos;
 layout(location = 1) in vec3 aNormal;
 layout(location = 2) in vec2 aUv;
-layout(location = 0) out vec3 vNormal;
-layout(location = 1) out vec3 vWorldPos;
+)GLSL" + SceneBlockGLSL() + R"GLSL(
+layout(location = 0) out vec3 vWorldPos;
+layout(location = 1) out vec3 vNormal;
 layout(location = 2) out vec2 vUv;
+layout(location = 3) out vec4 vShadowPos;
+
 void main() {
-	gl_Position = vec4(aPos, 1.0);
-	vNormal = aNormal;
-	vWorldPos = aPos;
-	vUv = aUv;
+    vec4 clip = uViewProj * vec4(aPos, 1.0);
+    clip.z = clamp(clip.z * 0.5 + 0.5 * clip.w, 0.0, clip.w);
+    gl_Position = clip;
+    vWorldPos = aPos;
+    vNormal = aNormal;
+    vUv = aUv;
+    vShadowPos = uLightViewProj * vec4(aPos, 1.0);
 }
 )GLSL";
 }
 
-const char* LightingMainFragmentGLSL() {
-	return R"GLSL(#version 450
-layout(location = 0) in vec3 vNormal;
-layout(location = 1) in vec3 vWorldPos;
+std::string LightingMainFragmentGLSL() {
+    return R"GLSL(#version 450
+layout(location = 0) in vec3 vWorldPos;
+layout(location = 1) in vec3 vNormal;
 layout(location = 2) in vec2 vUv;
+layout(location = 3) in vec4 vShadowPos;
+
 layout(location = 0) out vec4 oColor;
+
 layout(set = 0, binding = 0) uniform sampler2D uShadowMap;
-layout(set = 0, binding = 1, std430) buffer LightBlock { uvec4 uCount; vec4 uLights[]; } lights;
-layout(push_constant) uniform PushPBR { vec4 uAlbedo; vec4 uParams; mat4 uLightViewProj; } push;
+)GLSL" + SceneBlockGLSL() + R"GLSL(
+layout(push_constant) uniform PushPBR {
+    vec4 uAlbedo;
+    vec4 uMaterial;   // x metallic, y roughness, z ao, w pad
+    vec4 uPass;
+} push;
 
 const float PI = 3.141592653589793;
 
-float ShadowPCF(vec4 lightClip) {
-	vec3 proj = lightClip.xyz / lightClip.w;
-	vec2 uv = proj.xy * 0.5 + 0.5;
-	if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
-		return 1.0;
-	}
-	float bias = 0.0025;
-	vec2 texel = 1.0 / vec2(textureSize(uShadowMap, 0));
-	float sum = 0.0;
-	for (int y = -1; y <= 1; ++y) {
-		for (int x = -1; x <= 1; ++x) {
-			float d = texture(uShadowMap, uv + vec2(float(x), float(y)) * texel).r;
-			sum += (proj.z - bias <= d) ? 1.0 : 0.0;
-		}
-	}
-	return sum / 9.0;
+// 3x3 percentage-closer filtering against the sun's D32 depth map. The shadow
+// pass ran through the same y-flipped viewport the main pass uses, so the
+// light-space y maps to texel row 0 at +1.
+float ShadowPCF() {
+    vec3 p = vShadowPos.xyz / vShadowPos.w;
+    vec2 uv = vec2(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
+        return 1.0;
+    }
+    float receiver = clamp(p.z * 0.5 + 0.5, 0.0, 1.0);
+    ivec2 size = textureSize(uShadowMap, 0);
+    ivec2 centre = ivec2(uv * vec2(size));
+    float lit = 0.0;
+    for (int y = -1; y <= 1; ++y) {
+        for (int x = -1; x <= 1; ++x) {
+            ivec2 t = clamp(centre + ivec2(x, y), ivec2(0), size - ivec2(1));
+            float stored = texelFetch(uShadowMap, t, 0).r;
+            lit += (receiver - 0.0045 > stored) ? 0.0 : 1.0;
+        }
+    }
+    return lit / 9.0;
 }
 
-vec3 FresnelSchlick(float cosTheta, vec3 f0) {
-	return f0 + (1.0 - f0) * pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
+float DistributionGGX(float NoH, float roughness) {
+    float a = roughness * roughness;
+    float a2 = a * a;
+    float d = NoH * NoH * (a2 - 1.0) + 1.0;
+    return a2 / max(PI * d * d, 1e-7);
 }
 
-float D_GGX(float noh, float a) {
-	float a2 = a * a;
-	float denom = noh * noh * (a2 - 1.0) + 1.0;
-	return a2 / (PI * denom * denom + 1e-7);
+float GeometrySmith(float NoV, float NoL, float roughness) {
+    float r = roughness + 1.0;
+    float k = (r * r) / 8.0;
+    float gv = NoV / (NoV * (1.0 - k) + k);
+    float gl = NoL / (NoL * (1.0 - k) + k);
+    return gv * gl;
 }
 
-float G_Smith(float nov, float nol, float a) {
-	float a2 = a * a;
-	float gv = nov * sqrt(a2 + (1.0 - a2) * nov * nov);
-	float gl = nol * sqrt(a2 + (1.0 - a2) * nol * nol);
-	return 0.25 / (gv + gl + 1e-7);
+vec3 FresnelSchlick(vec3 f0, float cosTheta) {
+    return f0 + (vec3(1.0) - f0) * pow(1.0 - cosTheta, 5.0);
 }
 
 void main() {
-	vec3 n = normalize(vNormal);
-	vec3 v = vec3(0.0, 0.0, 1.0);
-	vec3 albedo = push.uAlbedo.rgb;
-	float metallic = clamp(push.uParams.x, 0.0, 1.0);
-	float roughness = clamp(push.uParams.y, 0.05, 1.0);
-	float ao = clamp(push.uParams.z, 0.0, 1.0);
-	float a = roughness * roughness;
-	vec3 f0 = mix(vec3(0.04), albedo, metallic);
-	vec3 diffuseColor = albedo * (1.0 - metallic);
-	vec3 color = vec3(0.0);
+    vec3 albedo = push.uAlbedo.rgb;
+    float metallic = clamp(push.uMaterial.x, 0.0, 1.0);
+    float roughness = clamp(push.uMaterial.y, 0.08, 1.0);
 
-	uint count = lights.uCount.x;
-	for (uint i = 0; i < count; ++i) {
-		vec4 posType = lights.uLights[3u * i];
-		vec4 dirIntensity = lights.uLights[3u * i + 1u];
-		vec4 colorRange = lights.uLights[3u * i + 2u];
-		vec3 lightColor = colorRange.rgb * dirIntensity.w;
-		vec3 L;
-		float attenuation = 1.0;
-		float shadow = 1.0;
-		if (posType.w < 0.5) {
-			L = normalize(-dirIntensity.xyz);
-			shadow = ShadowPCF(push.uLightViewProj * vec4(vWorldPos, 1.0));
-		} else {
-			vec3 toLight = posType.xyz - vWorldPos;
-			float dist = length(toLight);
-			L = toLight / max(dist, 1e-6);
-			if (colorRange.w > 0.0) {
-				attenuation = clamp(1.0 - dist / colorRange.w, 0.0, 1.0);
-			}
-			attenuation *= attenuation;
-		}
+    vec3 N = normalize(vNormal);
+    vec3 V = normalize(uViewDir.xyz);
+    vec3 f0 = mix(vec3(0.04), albedo, metallic);
 
-		vec3 h = normalize(v + L);
-		float nov = max(dot(n, v), 1e-4);
-		float nol = max(dot(n, L), 0.0);
-		float noh = max(dot(n, h), 0.0);
-		float voh = max(dot(v, h), 0.0);
-		vec3 f = FresnelSchlick(voh, f0);
-		vec3 spec = D_GGX(noh, a) * G_Smith(nov, nol, a) * f / (4.0 * nov * nol + 1e-4);
-		vec3 kd = diffuseColor / PI;
-		color += (kd * (1.0 - f) + spec) * lightColor * nol * attenuation * shadow;
-	}
-	oColor = vec4(color * ao, 1.0);
+    vec3 radiance = vec3(0.0);
+    int count = int(min(uCount.x, 8u));
+    for (int i = 0; i < count; ++i) {
+        vec4 posType = uLights[i * 3 + 0];
+        vec4 dirIntensity = uLights[i * 3 + 1];
+        vec4 colorRange = uLights[i * 3 + 2];
+
+        vec3 L;
+        vec3 lightColor;
+        float atten = 1.0;
+        float shadow = 1.0;
+        if (posType.w > 0.5) {
+            // Point light: inverse-ish falloff clipped at its range.
+            vec3 toLight = posType.xyz - vWorldPos;
+            float dist = max(length(toLight), 1e-4);
+            L = toLight / dist;
+            atten = clamp(1.0 - dist / max(colorRange.w, 1e-3), 0.0, 1.0);
+            atten *= atten;
+            lightColor = colorRange.rgb * dirIntensity.w * 4.0;
+        } else {
+            L = normalize(-dirIntensity.xyz);
+            lightColor = colorRange.rgb * dirIntensity.w;
+            shadow = ShadowPCF();
+        }
+
+        float NoL = max(dot(N, L), 0.0);
+        if (NoL <= 0.0) {
+            continue;
+        }
+        vec3 H = normalize(L + V);
+        float NoV = max(dot(N, V), 1e-4);
+        float NoH = max(dot(N, H), 0.0);
+        float LoH = max(dot(L, H), 0.0);
+
+        vec3 F = FresnelSchlick(f0, LoH);
+        float D = DistributionGGX(NoH, roughness);
+        float G = GeometrySmith(NoV, NoL, roughness);
+        vec3 specular = (F * D * G) / (4.0 * NoV * NoL + 1e-5);
+        vec3 kD = (vec3(1.0) - F) * (1.0 - metallic);
+        radiance += (kD * albedo / PI + specular) * lightColor * NoL * atten * shadow;
+    }
+
+    // Hemisphere ambient IBL: unlit faces read as sky/ground bounce, not black.
+    vec3 sky = vec3(0.26, 0.40, 0.62);
+    vec3 ground = vec3(0.11, 0.10, 0.09);
+    vec3 irradiance = mix(ground, sky, N.y * 0.5 + 0.5);
+    vec3 ambient = albedo * irradiance * (1.0 - metallic * 0.6);
+
+    oColor = vec4(radiance + ambient, 1.0);
 }
 )GLSL";
 }
 
 const char* GTAOVertexGLSL() {
-	return R"GLSL(#version 450
+    return R"GLSL(#version 450
 layout(location = 0) in vec3 aPos;
 layout(location = 2) in vec2 aUv;
+
 layout(location = 0) out vec2 vUv;
+
 void main() {
-	gl_Position = vec4(aPos, 1.0);
-	vUv = aUv;
+    gl_Position = vec4(aPos, 1.0);
+    vUv = aUv;
 }
 )GLSL";
 }
 
-const char* GTAOFragmentGLSL() {
-	return R"GLSL(#version 450
+std::string GTAOFragmentGLSL() {
+    return R"GLSL(#version 450
+// Grounded GTAO over the main pass's D32 depth attachment: view positions are
+// un-projected from stored depth with the camera frame parameters from the
+// scene block, so occlusion comes from real geometry, not scene luminance.
 layout(location = 0) in vec2 vUv;
-layout(location = 0) out float oAo;
-layout(set = 0, binding = 2) uniform sampler2D uSceneColor;
+layout(location = 0) out vec4 oColor;
 
-float Luminance(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
+layout(set = 0, binding = 2) uniform sampler2D uSceneDepth;
+)GLSL" + SceneBlockGLSL() + R"GLSL(
+layout(push_constant) uniform PushGTAO {
+    vec4 uAlbedo;
+    vec4 uMaterial;
+    vec4 uPass;    // x radius (texels), y strength
+} push;
+
+const float PI = 3.141592653589793;
+
+vec2 TexelRange() { return vec2(textureSize(uSceneDepth, 0)); }
+
+vec3 ViewPos(ivec2 texel) {
+    float d = texelFetch(uSceneDepth, texel, 0).r;
+    vec2 uv = (vec2(texel) + 0.5) / TexelRange();
+    float x = (uv.x * 2.0 - 1.0) * uCamera.x;
+    float y = (1.0 - uv.y * 2.0) * uCamera.x;
+    float z = -(uCamera.y + d * (uCamera.z - uCamera.y));
+    return vec3(x, y, z);
+}
 
 void main() {
-	float center = Luminance(texture(uSceneColor, vUv).rgb);
-	float occ = 0.0;
-	vec2 texel = 1.0 / vec2(textureSize(uSceneColor, 0));
-	for (int i = 0; i < 8; ++i) {
-		float ang = float(i) * 0.7853981634;
-		vec2 dir = vec2(cos(ang), sin(ang));
-		for (int s = 1; s <= 4; ++s) {
-			float r = float(s) / 4.0 * 4.0;
-			float l = Luminance(texture(uSceneColor, vUv + dir * r * texel).rgb);
-			occ += clamp(center - l, 0.0, 1.0);
-		}
-	}
-	oAo = clamp(1.0 - occ / 32.0, 0.0, 1.0);
+    ivec2 texel = ivec2(gl_FragCoord.xy);
+    ivec2 maxTexel = ivec2(TexelRange()) - ivec2(1);
+    float depth = texelFetch(uSceneDepth, texel, 0).r;
+    if (depth >= 0.999) {
+        oColor = vec4(1.0);   // sky: nothing to occlude
+        return;
+    }
+
+    vec3 P = ViewPos(texel);
+    vec3 Px = ViewPos(clamp(texel + ivec2(1, 0), ivec2(0), maxTexel));
+    vec3 Py = ViewPos(clamp(texel + ivec2(0, 1), ivec2(0), maxTexel));
+    vec3 N = normalize(cross(Px - P, Py - P));
+    if (dot(N, -P) < 0.0) {
+        N = -N;   // face the camera
+    }
+
+    const int kDirections = 8;
+    const int kSteps = 5;
+    float radius = max(push.uPass.x, 1.0);
+    float strength = push.uPass.y;
+    float sum = 0.0;
+    for (int i = 0; i < kDirections; ++i) {
+        float angle = float(i) * (PI / float(kDirections));
+        vec2 dir = vec2(cos(angle), sin(angle));
+        for (int j = 1; j <= kSteps; ++j) {
+            ivec2 neighbour = clamp(texel + ivec2(dir * (float(j) * radius)), ivec2(0), maxTexel);
+            vec3 S = ViewPos(neighbour);
+            vec3 delta = S - P;
+            float len = length(delta);
+            if (len < 1e-4) {
+                continue;
+            }
+            delta /= len;
+            float occluded = max(0.0, dot(N, delta));
+            sum += occluded * (1.0 - float(j) / float(kSteps + 1));
+        }
+    }
+
+    float ao = 1.0 - clamp(sum / float(kDirections * kSteps) * strength * 2.0, 0.0, 1.0);
+    oColor = vec4(vec3(ao), 1.0);
 }
 )GLSL";
 }
 
 const char* CompositeVertexGLSL() {
-	return R"GLSL(#version 450
+    return R"GLSL(#version 450
 layout(location = 0) in vec3 aPos;
 layout(location = 2) in vec2 aUv;
+
 layout(location = 0) out vec2 vUv;
+
 void main() {
-	gl_Position = vec4(aPos, 1.0);
-	vUv = aUv;
+    gl_Position = vec4(aPos, 1.0);
+    vUv = aUv;
 }
 )GLSL";
 }
 
 const char* CompositeFragmentGLSL() {
-	return R"GLSL(#version 450
+    return R"GLSL(#version 450
+// HDR -> LDR: AO, bloom, ACES filmic tonemap and gamma into the RGBA8 target
+// that ReadFramebuffer hands back.
 layout(location = 0) in vec2 vUv;
 layout(location = 0) out vec4 oColor;
+
 layout(set = 0, binding = 2) uniform sampler2D uSceneColor;
 layout(set = 0, binding = 3) uniform sampler2D uAo;
-layout(push_constant) uniform PushComposite { vec4 uAlbedo; vec4 uParams; vec4 uExtra; } push;
 
-const float PI = 3.141592653589793;
-
-float Luminance(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
-
-vec3 SkyColor(vec3 dir) {
-	vec3 zenith = vec3(0.12, 0.22, 0.45);
-	vec3 horizon = vec3(0.55, 0.42, 0.32);
-	vec3 ground = vec3(0.05, 0.05, 0.06);
-	float t = clamp(dir.z * 0.5 + 0.5, 0.0, 1.0);
-	return dir.z >= 0.0 ? mix(horizon, zenith, t) * 1.2 : ground;
-}
+layout(push_constant) uniform PushComposite {
+    vec4 uAlbedo;
+    vec4 uMaterial;
+    vec4 uPass;    // y bloom strength, z exposure
+} push;
 
 vec3 ACESFilm(vec3 x) {
-	return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+    return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
 }
 
 void main() {
-	vec3 hdr = texture(uSceneColor, vUv).rgb;
-	float ao = texture(uAo, vUv).r;
+    // vUv is bottom-origin (clip space); the attachments are stored top-origin,
+    // so flip v once here and sample both inputs with the same coordinates.
+    vec2 uv = vec2(vUv.x, 1.0 - vUv.y);
+    vec3 hdr = texture(uSceneColor, uv).rgb;
+    float ao = texture(uAo, uv).r;
+    hdr *= mix(0.45, 1.0, ao);
 
-	// Simple bloom: threshold + 3x3 taps at radius 2.
-	vec2 texel = 1.0 / vec2(textureSize(uSceneColor, 0));
-	vec3 bloom = vec3(0.0);
-	for (int y = -2; y <= 2; y += 2) {
-		for (int x = -2; x <= 2; x += 2) {
-			vec3 c = texture(uSceneColor, vUv + vec2(float(x), float(y)) * texel * 2.0).rgb;
-			bloom += max(c - 1.0, vec3(0.0));
-		}
-	}
-	bloom /= 9.0;
-	hdr += bloom * push.uExtra.y;
+    vec2 texel = 1.0 / vec2(textureSize(uSceneColor, 0));
+    vec3 bloom = vec3(0.0);
+    for (int y = -2; y <= 2; ++y) {
+        for (int x = -2; x <= 2; ++x) {
+            vec3 c = texture(uSceneColor, uv + vec2(float(x), float(y)) * texel * 2.0).rgb;
+            bloom += max(c - 0.8, vec3(0.0));
+        }
+    }
+    bloom /= 25.0;
+    hdr += bloom * push.uPass.y;
 
-	// Analytic-sky IBL, split-sum approximation (irradiance + specular).
-	vec3 n = vec3(0.0, 0.0, 1.0);
-	float roughness = clamp(push.uExtra.x, 0.0, 1.0);
-	vec3 irradiance = SkyColor(n) * (0.6 + 0.4 * (1.0 - roughness));
-	vec3 specularIBL = SkyColor(reflect(vec3(0.0, 0.0, -1.0), n)) * vec3(0.04) * 0.5;
-	float lum = Luminance(hdr);
-	vec3 ambient = (irradiance + specularIBL) * ao * (0.25 + 0.75 * clamp(lum, 0.0, 1.0));
-
-	vec3 color = hdr + ambient;
-	color *= push.uExtra.z; // exposure
-	color = ACESFilm(color);
-	color = pow(color, vec3(1.0 / 2.2));
-	oColor = vec4(color, 1.0);
+    hdr *= push.uPass.z;
+    hdr = ACESFilm(hdr);
+    hdr = pow(hdr, vec3(1.0 / 2.2));
+    oColor = vec4(hdr, 1.0);
 }
 )GLSL";
 }
+
 
 LightingShaders MakeLightingShaders() {
 	LightingShaders s;
@@ -426,7 +554,7 @@ PassList BuildLighting() {
 
 	Pass main;
 	main.name = kLightingMainPassName;
-	main.clearColor = {0.0f, 0.0f, 0.0f, 0.0f};
+	main.clearColor = {0.10f, 0.18f, 0.30f, 1.0f}; // HDR sky background
 	list.Add(std::move(main));
 
 	Pass gtao;

@@ -72,6 +72,10 @@ private:
     LightingShaders m_lightingShaders;
     std::shared_ptr<IResource> m_lightShadowResource;
     std::shared_ptr<IResourceView> m_lightShadowView;
+    // The main pass's D32 depth attachment: written while the HDR colour target
+    // is active, then sampled by the GTAO pass.
+    std::shared_ptr<IResource> m_lightDepthResource;
+    std::shared_ptr<IResourceView> m_lightDepthView;
     std::shared_ptr<IResource> m_lightHdrResource;
     std::shared_ptr<IResourceView> m_lightHdrView;
     std::shared_ptr<IResource> m_lightAoResource;
@@ -79,13 +83,18 @@ private:
     std::shared_ptr<IResource> m_lightFinalResource;
     std::shared_ptr<IResourceView> m_lightFinalView;
     std::shared_ptr<IBuffer> m_lightBuffer;
-    std::vector<u8> m_lightBufferBytes;
+    std::vector<u8> m_lightBufferBytes;   // scene block bytes currently uploaded
     std::shared_ptr<Mesh> m_fullscreenMesh;
     std::shared_ptr<IPipeline> m_shadowPipeline;
     std::shared_ptr<IPipeline> m_mainPipeline;
     std::shared_ptr<IPipeline> m_gtaoPipeline;
     std::shared_ptr<IPipeline> m_compositePipeline;
+    // Camera and sun frames (fixed; see RendererLighting.hpp) plus the camera
+    // direction the PBR pass uses for its view vector.
     Mat4 m_lightViewProj;
+    Mat4 m_cameraViewProj;
+    Vec4 m_cameraParams{0.0f, 0.0f, 0.0f, 0.0f};
+    Vec4 m_viewDir{0.0f, 0.0f, 1.0f, 0.0f};
 };
 
 } // namespace banal::rhi

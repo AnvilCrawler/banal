@@ -14,10 +14,14 @@
 #include <sstream>
 #include <system_error>
 
-#ifdef __linux__
+#if defined(__unix__) || defined(__APPLE__)
 #include <climits>
 #include <unistd.h>
 #include <sys/wait.h>
+#endif
+
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
 #endif
 
 namespace fs = std::filesystem;
@@ -521,18 +525,56 @@ ExportResult ExportMacOSBundle(const ExportOptions& options) {
 
 } // namespace
 
-std::string DefaultRuntimePath() {
-#ifdef __linux__
+std::string CurrentExecutablePath() {
+#ifdef __APPLE__
+    // macOS: _NSGetExecutablePath gives a possibly-unresolved path; realpath
+    // it so callers can compare bundle paths.
+    uint32_t size = 0;
+    if (_NSGetExecutablePath(nullptr, &size) != 0 && size == 0) return {};
+    std::vector<char> buffer(size);
+    if (_NSGetExecutablePath(buffer.data(), &size) != 0) return {};
+    std::array<char, PATH_MAX> resolved{};
+    if (::realpath(buffer.data(), resolved.data()) == nullptr) return {};
+    return std::string(resolved.data());
+#elif defined(__unix__)
+    // Linux (and any procfs-capable unix): the kernel tells us who we are.
     std::array<char, PATH_MAX> buffer{};
     const ssize_t len = ::readlink("/proc/self/exe", buffer.data(), buffer.size() - 1);
-    if (len > 0) {
-        std::error_code ec;
-        fs::path self{std::string(buffer.data(), static_cast<size_t>(len))};
-        auto candidate = self.parent_path() / "banalRuntime";
-        if (fs::exists(candidate, ec)) return candidate.generic_string();
-    }
-#endif
+    if (len <= 0) return {};
+    return std::string(buffer.data(), static_cast<size_t>(len));
+#else
     return {};
+#endif
+}
+
+std::string ResolveRuntimePath(const std::string& selfExePath) {
+    if (selfExePath.empty()) return {};
+    const fs::path self{selfExePath};
+    std::error_code ec;
+    // 1. Sibling of the running executable: the build tree layout
+    //    (build/bin/banalExport next to build/bin/banalRuntime) and the
+    //    .app bundle layout (Contents/MacOS/) both put the two binaries in
+    //    the same directory.
+    auto candidate = self.parent_path() / "banalRuntime";
+    if (fs::exists(candidate, ec) && !fs::is_directory(candidate, ec))
+        return candidate.generic_string();
+    // 2. Bundle-relative fallback: when the export tool itself was invoked
+    //    through a symlink or a path whose parent is not the bundle's
+    //    MacOS directory, walk up for the bundle and look there.
+    for (fs::path dir = self.parent_path(); !dir.empty() && dir != dir.parent_path();
+         dir = dir.parent_path()) {
+        if (dir.extension() == ".app") {
+            candidate = dir / "Contents" / "MacOS" / "banalRuntime";
+            if (fs::exists(candidate, ec) && !fs::is_directory(candidate, ec))
+                return candidate.generic_string();
+            break;
+        }
+    }
+    return {};
+}
+
+std::string DefaultRuntimePath() {
+    return ResolveRuntimePath(CurrentExecutablePath());
 }
 
 ExportResult ExportProject(const ExportOptions& options) {

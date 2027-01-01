@@ -50,14 +50,18 @@ VkFormat ToVkFormat(Format format) {
         case Format::R32_FLOAT:   return VK_FORMAT_R32_SFLOAT;
         case Format::R8_UNORM:    return VK_FORMAT_R8_UNORM;
         case Format::RGBA16F:     return VK_FORMAT_R16G16B16A16_SFLOAT;
+        case Format::D32_FLOAT:   return VK_FORMAT_D32_SFLOAT;
         default: return VK_FORMAT_UNDEFINED;
     }
 }
 
-// Every resource is a colour image: the M12 shadow map is written and sampled
-// as an R32_SFLOAT colour attachment, so no depth aspect is ever used.
-VkImageAspectFlags AspectFor(const ResourceDesc&) {
-    return VK_IMAGE_ASPECT_COLOR_BIT;
+bool IsDepthFormat(Format format) { return format == Format::D32_FLOAT; }
+
+// Depth resources (scene depth, sun shadow map) carry the depth aspect: they
+// are attached as D32S depth attachments and later sampled as textures, which
+// is what makes the shadow and GTAO passes real depth reads.
+VkImageAspectFlags AspectFor(const ResourceDesc& desc) {
+    return IsDepthFormat(desc.format) ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
 }
 
 VkPrimitiveTopology ToVkTopology(PrimitiveTopology t) {
@@ -139,12 +143,18 @@ public:
     // Device-cached render pass for a color format (LOAD op; the backend clears
     // explicitly with vkCmdClearColorImage before the render pass). Owned by the
     // device; command buffers borrow it and never destroy it.
-    VkRenderPass GetRenderPass(VkFormat format);
+    // One render pass per (colour, depth) attachment pair: colour-only for the
+    // legacy M4 path, depth-only for the sun shadow pass, colour+depth for the
+    // PBR main pass. Keyed by both formats and cached for the device lifetime.
+    VkRenderPass GetRenderPass(VkFormat colorFormat, VkFormat depthFormat);
 
     // M12 lighting descriptor objects (set layout / pool / sampler), created
     // with the device and destroyed with it.
     VkDescriptorSetLayout GetLightingSetLayout() const { return m_lightingSetLayout; }
     VkSampler GetSampler() const { return m_sampler; }
+    // Point sampler for depth-format views: linear filtering of D32S is not a
+    // required format feature, and the depth reads use texelFetch anyway.
+    VkSampler GetDepthSampler() const { return m_depthSampler; }
     VkDescriptorSet AllocLightingSet();
 
     VkDevice GetVkDevice() const { return m_device; }
@@ -181,10 +191,11 @@ private:
     VkPhysicalDeviceMemoryProperties m_memoryProperties{};
     std::unordered_map<ResourceId, std::shared_ptr<VulkanResource>> m_resources;
     std::unordered_map<ResourceId, std::shared_ptr<VulkanResourceView>> m_views;
-    std::unordered_map<VkFormat, VkRenderPass> m_renderPasses;
+    std::unordered_map<u64, VkRenderPass> m_renderPasses;
     VkDescriptorSetLayout m_lightingSetLayout = VK_NULL_HANDLE;
     VkDescriptorPool m_lightingPool = VK_NULL_HANDLE;
     VkSampler m_sampler = VK_NULL_HANDLE;
+    VkSampler m_depthSampler = VK_NULL_HANDLE;
 
     bool IsHeadlessSurfaceSupported() const { return m_headlessSupported; }
 };
@@ -320,7 +331,7 @@ void VulkanResource::Initialize() {
     info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     info.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
                  VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
-    if (m_desc.format == Format::R32_FLOAT) {
+    if (IsDepthFormat(m_desc.format)) {
         info.usage |= VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
     }
     CheckVk("vkCreateImage", vkCreateImage(m_device->GetVkDevice(), &info, nullptr, &m_image));
@@ -495,6 +506,9 @@ public:
     void Transition(IResource* resource, ResourceState from, ResourceState target) override;
     void ClearRenderTarget(IResourceView* view, const Color& color) override;
     void ClearDepthStencil(IResourceView* view, f32 depth, u32 stencil) override;
+    // Closes the render pass opened by the previous pass's draws, so each pass
+    // in the frame is a real vkCmdBeginRenderPass/vkCmdEndRenderPass pair.
+    void EndPass() override;
     void SetViewport(f32 x, f32 y, f32 width, f32 height, f32 minDepth, f32 maxDepth) override;
     void SetScissor(i32 x, i32 y, u32 width, u32 height) override;
 
@@ -516,6 +530,7 @@ public:
 private:
     void EnsureRecording();
     void EnsureRenderPass();
+    void EndActivePass();
     void BindDrawState();
     void UpdateLightingDescriptors();
 
@@ -549,11 +564,15 @@ private:
 
     // Render-pass + readback bookkeeping. The render pass is device-cached and
     // borrowed; the framebuffer is owned (and destroyed) by this command buffer.
+    // The app binds one attachment pair per pass; when either changes, the open
+    // render pass is closed and the next draw begins a new one.
     VulkanResource* m_currentColorAttachment = nullptr;
+    VulkanResource* m_currentDepthAttachment = nullptr;
+    VulkanResource* m_renderPassColor = nullptr;
+    VulkanResource* m_renderPassDepth = nullptr;
     std::vector<VulkanResource*> m_readbackTargets;
     VkRenderPass m_renderPass = VK_NULL_HANDLE;
     VkFramebuffer m_framebuffer = VK_NULL_HANDLE;
-    VulkanResource* m_renderPassAttachment = nullptr;
     bool m_renderPassActive = false;
 };
 
@@ -615,9 +634,15 @@ void VulkanCommandBuffer::Begin() {
     m_pushExtras.clear();
     m_hasPushExtras = false;
     m_currentColorAttachment = nullptr;
+    m_currentDepthAttachment = nullptr;
+    m_renderPassColor = nullptr;
+    m_renderPassDepth = nullptr;
     m_readbackTargets.clear();
     m_renderPass = VK_NULL_HANDLE;
-    m_renderPassAttachment = nullptr;
+    if (m_framebuffer != VK_NULL_HANDLE) {
+        vkDestroyFramebuffer(m_device->GetVkDevice(), m_framebuffer, nullptr);
+        m_framebuffer = VK_NULL_HANDLE;
+    }   // framebuffers are rebuilt per pass in EnsureRenderPass
     m_renderPassActive = false;
     EnsureRecording();
 }
@@ -702,7 +727,11 @@ void VulkanCommandBuffer::BindDrawState() {
         vkCmdBindIndexBuffer(m_cmd, ib, offset, ToVkIndexType(m_indexFormat));
     }
 
-    const ResourceDesc& desc = m_currentColorAttachment->GetDesc();
+    // Either attachment defines the pass extent: the shadow pass has no colour.
+    VulkanResource* extentSource = m_currentColorAttachment != nullptr
+                                       ? m_currentColorAttachment
+                                       : m_currentDepthAttachment;
+    const ResourceDesc& desc = extentSource->GetDesc();
     const f32 width = static_cast<f32>(desc.width > 0 ? desc.width : 1u);
     const f32 height = static_cast<f32>(desc.height > 0 ? desc.height : 1u);
     VkViewport vp{0.0f, height, width, -height, 0.0f, 1.0f};
@@ -734,10 +763,41 @@ void VulkanCommandBuffer::UpdateLightingDescriptors() {
         if (view == nullptr) continue;
         auto* resource = static_cast<VulkanResource*>(view->GetResource());
         if (resource == nullptr) continue;
-        resource->TransitionTo(m_cmd, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                               VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT,
+
+        // The attachment was just written by the pass that ended, so the source
+        // stage/access follows its previous layout; depth images must go to
+        // DEPTH_READ_ONLY_OPTIMAL (SHADER_READ_ONLY is not legal for a depth
+        // aspect) and colour images to SHADER_READ_ONLY_OPTIMAL.
+        const bool depth = IsDepthFormat(resource->GetDesc().format);
+        const VkImageLayout target = depth ? VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL
+                                           : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        if (resource->GetLayout() == target) continue;
+
+        VkPipelineStageFlags srcStage = VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT;
+        VkAccessFlags srcAccess = 0;
+        switch (resource->GetLayout()) {
+            case VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL:
+                srcStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+                srcAccess = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+                break;
+            case VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL:
+                srcStage = VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+                srcAccess = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+                break;
+            case VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL:
+                srcStage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+                srcAccess = VK_ACCESS_TRANSFER_WRITE_BIT;
+                break;
+            case VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL:
+                srcStage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+                srcAccess = VK_ACCESS_TRANSFER_READ_BIT;
+                break;
+            default:
+                break;
+        }
+        resource->TransitionTo(m_cmd, target, srcStage, srcAccess,
                                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
-        resource->SetLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        resource->SetLayout(target);
     }
 
     if (m_storageBuffer != nullptr) {
@@ -756,9 +816,11 @@ void VulkanCommandBuffer::UpdateLightingDescriptors() {
         VulkanResourceView* view = m_shaderResources[slot];
         if (view == nullptr) continue;
         auto* resource = static_cast<VulkanResource*>(view->GetResource());
-        imageInfos[slot].sampler = m_device->GetSampler();
+        const bool depth = IsDepthFormat(resource->GetDesc().format);
+        imageInfos[slot].sampler = depth ? m_device->GetDepthSampler() : m_device->GetSampler();
         imageInfos[slot].imageView = resource->GetView();
-        imageInfos[slot].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        imageInfos[slot].imageLayout = depth ? VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL
+                                             : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     }
     VkDescriptorBufferInfo bufferInfo{};
     if (m_storageBuffer != nullptr) {
@@ -797,7 +859,12 @@ void VulkanCommandBuffer::UpdateLightingDescriptors() {
 }
 
 void VulkanCommandBuffer::Draw(u32 vertexCount, u32 instanceCount) {
-    if (m_bad || m_pipeline == nullptr || m_currentColorAttachment == nullptr) return;
+    // A pass may be depth-only (shadow) or colour-only, so either attachment
+    // makes a draw legal.
+    if (m_bad || m_pipeline == nullptr ||
+        (m_currentColorAttachment == nullptr && m_currentDepthAttachment == nullptr)) {
+        return;
+    }
     EnsureRecording();
     if (m_cmd == VK_NULL_HANDLE) return;
     EnsureRenderPass();
@@ -808,7 +875,10 @@ void VulkanCommandBuffer::Draw(u32 vertexCount, u32 instanceCount) {
 }
 
 void VulkanCommandBuffer::DrawIndexed(u32 indexCount, u32 instanceCount) {
-    if (m_bad || m_pipeline == nullptr || m_currentColorAttachment == nullptr) return;
+    if (m_bad || m_pipeline == nullptr ||
+        (m_currentColorAttachment == nullptr && m_currentDepthAttachment == nullptr)) {
+        return;
+    }
     EnsureRecording();
     if (m_cmd == VK_NULL_HANDLE) return;
     EnsureRenderPass();
@@ -827,29 +897,56 @@ void VulkanCommandBuffer::Dispatch(u32 groupX, u32 groupY, u32 groupZ) {
 }
 
 void VulkanCommandBuffer::EnsureRenderPass() {
-    if (m_renderPassActive) return;
-    VulkanResource* att = m_currentColorAttachment;
-    VkFormat fmt = ToVkFormat(att->GetDesc().format);
-    if (fmt == VK_FORMAT_UNDEFINED) fmt = VK_FORMAT_R8G8B8A8_UNORM;
-    VkRenderPass rp = m_device->GetRenderPass(fmt);  // device-cached; never destroyed here
-    m_renderPass = rp;
+    VulkanResource* color = m_currentColorAttachment;
+    VulkanResource* depth = m_currentDepthAttachment;
+    if (m_renderPassActive) {
+        if (m_renderPassColor == color && m_renderPassDepth == depth) return;
+        // The app moved on to a new attachment set: close the previous pass
+        // first, so the frame really is a sequence of passes.
+        EndActivePass();
+    }
+    if (color == nullptr && depth == nullptr) return;
 
-    if (m_framebuffer == VK_NULL_HANDLE || m_renderPassAttachment != att) {
-        if (m_framebuffer != VK_NULL_HANDLE) {
-            vkDestroyFramebuffer(m_device->GetVkDevice(), m_framebuffer, nullptr);
-            m_framebuffer = VK_NULL_HANDLE;
-        }
-        VkFramebufferCreateInfo fci{};
-        fci.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
-        fci.renderPass = rp;
-        fci.width = att->GetDesc().width > 0 ? att->GetDesc().width : 1u;
-        fci.height = att->GetDesc().height > 0 ? att->GetDesc().height : 1u;
-        fci.layers = att->GetArrayLayers();
-        VkImageView views[1] = {att->GetView()};
-        fci.attachmentCount = 1;
-        fci.pAttachments = views;
-        CheckVk("vkCreateFramebuffer", vkCreateFramebuffer(m_device->GetVkDevice(), &fci, nullptr, &m_framebuffer));
-        m_renderPassAttachment = att;
+    VkFormat colorFormat = color != nullptr ? ToVkFormat(color->GetDesc().format) : VK_FORMAT_UNDEFINED;
+    VkFormat depthFormat = depth != nullptr ? ToVkFormat(depth->GetDesc().format) : VK_FORMAT_UNDEFINED;
+    if (colorFormat == VK_FORMAT_UNDEFINED && depthFormat == VK_FORMAT_UNDEFINED) {
+        colorFormat = VK_FORMAT_R8G8B8A8_UNORM;
+    }
+    m_renderPass = m_device->GetRenderPass(colorFormat, depthFormat);  // device-cached
+    if (m_renderPass == VK_NULL_HANDLE) {
+        m_bad = true;
+        return;
+    }
+
+    if (m_framebuffer != VK_NULL_HANDLE) {
+        vkDestroyFramebuffer(m_device->GetVkDevice(), m_framebuffer, nullptr);
+        m_framebuffer = VK_NULL_HANDLE;
+    }
+    // Attachment order must match VulkanDevice::GetRenderPass: colour, depth.
+    VkImageView views[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
+    u32 viewCount = 0;
+    if (colorFormat != VK_FORMAT_UNDEFINED) views[viewCount++] = color->GetView();
+    if (depthFormat != VK_FORMAT_UNDEFINED) views[viewCount++] = depth->GetView();
+
+    VulkanResource* extentSource = color != nullptr ? color : depth;
+    const ResourceDesc& sizeDesc = extentSource->GetDesc();
+    const u32 width = sizeDesc.width > 0 ? sizeDesc.width : 1u;
+    const u32 height = sizeDesc.height > 0 ? sizeDesc.height : 1u;
+
+    VkFramebufferCreateInfo fci{};
+    fci.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+    fci.renderPass = m_renderPass;
+    fci.width = width;
+    fci.height = height;
+    fci.layers = 1;
+    fci.attachmentCount = viewCount;
+    fci.pAttachments = views;
+    m_framebuffer = VK_NULL_HANDLE;
+    CheckVk("vkCreateFramebuffer",
+            vkCreateFramebuffer(m_device->GetVkDevice(), &fci, nullptr, &m_framebuffer));
+    if (m_framebuffer == VK_NULL_HANDLE) {
+        m_bad = true;
+        return;
     }
 
     VkRenderPassBeginInfo bbi{};
@@ -857,13 +954,37 @@ void VulkanCommandBuffer::EnsureRenderPass() {
     bbi.renderPass = m_renderPass;
     bbi.framebuffer = m_framebuffer;
     bbi.renderArea.offset = {0, 0};
-    bbi.renderArea.extent = {att->GetDesc().width > 0 ? att->GetDesc().width : 1u,
-                             att->GetDesc().height > 0 ? att->GetDesc().height : 1u};
-    // LOAD: the attachment was cleared explicitly with vkCmdClearColorImage.
+    bbi.renderArea.extent = {width, height};
+    // LOAD: every attachment was cleared explicitly before the pass began.
     bbi.clearValueCount = 0;
     bbi.pClearValues = nullptr;
     vkCmdBeginRenderPass(m_cmd, &bbi, VK_SUBPASS_CONTENTS_INLINE);
     m_renderPassActive = true;
+    m_renderPassColor = color;
+    m_renderPassDepth = depth;
+}
+
+void VulkanCommandBuffer::EndActivePass() {
+    if (!m_renderPassActive) return;
+    vkCmdEndRenderPass(m_cmd);
+    m_renderPassActive = false;
+    // finalLayouts of the render pass created above.
+    if (m_renderPassColor != nullptr) {
+        m_renderPassColor->SetLayout(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    }
+    if (m_renderPassDepth != nullptr) {
+        m_renderPassDepth->SetLayout(VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+    }
+    // Descriptor sets belong to the pass that bound them: the next pass binds
+    // different views, so force a fresh set.
+    m_lightingSet = VK_NULL_HANDLE;
+}
+
+void VulkanCommandBuffer::EndPass() {
+    if (m_bad) return;
+    EndActivePass();
+    m_currentColorAttachment = nullptr;
+    m_currentDepthAttachment = nullptr;
 }
 
 void VulkanCommandBuffer::ClearRenderTarget(IResourceView* view, const Color& color) {
@@ -905,31 +1026,80 @@ void VulkanCommandBuffer::ClearRenderTarget(IResourceView* view, const Color& co
     resource->SetLayout(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
 }
 
-void VulkanCommandBuffer::ClearDepthStencil(IResourceView*, f32, u32) {
-    // Depth/stencil is not used by the M4 test scene.
+void VulkanCommandBuffer::ClearDepthStencil(IResourceView* view, f32 depth, u32) {
+    if (m_bad || view == nullptr) return;
+    auto* vkView = dynamic_cast<VulkanResourceView*>(view);
+    if (vkView == nullptr) return;
+    auto* resource = dynamic_cast<VulkanResource*>(vkView->GetResource());
+    if (resource == nullptr || resource->GetImage() == VK_NULL_HANDLE) return;
+
+    EnsureRecording();
+    if (m_cmd == VK_NULL_HANDLE) return;
+
+    // A new depth attachment means a new pass; close the previous one first.
+    // The pass's colour attachment (if any) is already bound by the clear that
+    // preceded this call, so it is left alone.
+    EndActivePass();
+    m_currentDepthAttachment = resource;
+    m_readbackTargets.push_back(resource);
+
+    // ATTACHMENT -> TRANSFER_DST -> clear -> ATTACHMENT, so the pass can LOAD
+    // the cleared values (the render pass uses LOAD, not CLEAR).
+    resource->TransitionTo(m_cmd, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                           VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+                           VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                           VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT,
+                           VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
+    resource->SetLayout(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+
+    const ResourceDesc& desc = resource->GetDesc();
+    const VkImageSubresourceRange range{AspectFor(desc), 0, VK_REMAINING_MIP_LEVELS, 0,
+                                        VK_REMAINING_ARRAY_LAYERS};
+    const VkClearDepthStencilValue value{depth, 0u};
+    vkCmdClearDepthStencilImage(m_cmd, resource->GetImage(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                &value, 1, &range);
+
+    resource->TransitionTo(m_cmd, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+                           VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT,
+                           VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                           VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT,
+                           VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
+    resource->SetLayout(VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
 }
 
 void VulkanCommandBuffer::End() {
     if (m_cmd == VK_NULL_HANDLE || m_bad) return;
 
-    if (m_renderPassActive) {
-        vkCmdEndRenderPass(m_cmd);
-        m_renderPassActive = false;
-        if (m_renderPassAttachment != nullptr) {
-            // finalLayout of the device-cached render pass.
-            m_renderPassAttachment->SetLayout(VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-        }
-    }
+    // Close the final pass of the frame (CompositeHDR).
+    EndActivePass();
 
     // Copy readback targets to host-visible staging buffers.
     for (VulkanResource* att : m_readbackTargets) {
         if (att == nullptr || att->GetReadbackBuffer() == VK_NULL_HANDLE) continue;
+        // The source stage/access follows the attachment's current layout: a
+        // depth attachment was last written by the depth tests, a colour
+        // attachment by the colour writes, a sampled input by the shader.
+        VkPipelineStageFlags srcStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        VkAccessFlags srcAccess = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        switch (att->GetLayout()) {
+            case VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL:
+                srcStage = VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+                srcAccess = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+                break;
+            case VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL:
+            case VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL:
+                srcStage = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+                srcAccess = VK_ACCESS_SHADER_READ_BIT;
+                break;
+            default:
+                break;
+        }
         att->TransitionTo(m_cmd, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                          VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                          srcStage, srcAccess,
                           VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
         const ResourceDesc& d = att->GetDesc();
         VkBufferImageCopy region{};
-        region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        region.imageSubresource.aspectMask = AspectFor(d);
         region.imageSubresource.mipLevel = 0;
         region.imageSubresource.baseArrayLayer = 0;
         region.imageSubresource.layerCount = 1;
@@ -961,6 +1131,13 @@ void VulkanCommandBuffer::Transition(IResource* resource, ResourceState, Resourc
     EnsureRecording();
     if (m_cmd == VK_NULL_HANDLE) return;
 
+    // Transitions are recorded outside a render pass. If one targets a resource
+    // that is not part of the currently open pass, the app has moved on to the
+    // next pass, so close the current one first.
+    if (m_renderPassActive && vkResource != m_renderPassColor && vkResource != m_renderPassDepth) {
+        EndActivePass();
+    }
+
     VkImageLayout layout = VK_IMAGE_LAYOUT_GENERAL;
     VkPipelineStageFlags dstStage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
     VkAccessFlags dstAccess = 0;
@@ -983,49 +1160,108 @@ void VulkanCommandBuffer::Transition(IResource* resource, ResourceState, Resourc
 
 // ---------------------------------------------------------------- VulkanDevice bodies
 
-VkRenderPass VulkanDevice::GetRenderPass(VkFormat format) {
-    auto it = m_renderPasses.find(format);
+VkRenderPass VulkanDevice::GetRenderPass(VkFormat colorFormat, VkFormat depthFormat) {
+    const u64 key = (static_cast<u64>(colorFormat) << 32) | static_cast<u64>(depthFormat);
+    auto it = m_renderPasses.find(key);
     if (it != m_renderPasses.end()) return it->second;
-    VkAttachmentDescription desc{};
-    desc.format = format;
-    desc.samples = VK_SAMPLE_COUNT_1_BIT;
-    // LOAD (not CLEAR): the backend clears explicitly with vkCmdClearColorImage
-    // after transitioning the attachment to TRANSFER_DST.
-    desc.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-    desc.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-    desc.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-    desc.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-    desc.initialLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-    // Matches the layout tracked by VulkanResource after the render pass ends,
-    // so the readback transition (and any later shader sampling) starts from a
-    // layout the driver actually has.
-    desc.finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-    VkAttachmentReference ref{};
-    ref.attachment = 0;
-    ref.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+
+    std::vector<VkAttachmentDescription> attachments;
+    VkAttachmentReference colorRef{};
+    colorRef.attachment = 0;
+    colorRef.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    VkAttachmentReference depthRef{};
+    depthRef.attachment = 0;
+    depthRef.layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+    bool hasColor = false;
+    bool hasDepth = false;
+
+    if (colorFormat != VK_FORMAT_UNDEFINED) {
+        VkAttachmentDescription desc{};
+        desc.format = colorFormat;
+        desc.samples = VK_SAMPLE_COUNT_1_BIT;
+        // LOAD (not CLEAR): the backend clears explicitly with
+        // vkCmdClearColorImage after transitioning to TRANSFER_DST.
+        desc.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+        desc.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        desc.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        desc.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        desc.initialLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        // Matches the layout tracked by VulkanResource after the pass ends, so
+        // the readback transition (and later shader sampling) starts from a
+        // layout the driver actually has.
+        desc.finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        colorRef.attachment = static_cast<u32>(attachments.size());
+        attachments.push_back(desc);
+        hasColor = true;
+    }
+    if (depthFormat != VK_FORMAT_UNDEFINED) {
+        VkAttachmentDescription desc{};
+        desc.format = depthFormat;
+        desc.samples = VK_SAMPLE_COUNT_1_BIT;
+        desc.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+        desc.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        desc.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        desc.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        desc.initialLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+        desc.finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+        depthRef.attachment = static_cast<u32>(attachments.size());
+        attachments.push_back(desc);
+        hasDepth = true;
+    }
+    if (attachments.empty()) {
+        return VK_NULL_HANDLE;
+    }
+
     VkSubpassDescription sub{};
     sub.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
-    sub.colorAttachmentCount = 1;
-    sub.pColorAttachments = &ref;
-    VkSubpassDependency dep{};
-    dep.srcSubpass = 0;
-    dep.dstSubpass = 0;
-    dep.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-    dep.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-    dep.srcAccessMask = 0;
-    dep.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT;
-    dep.dependencyFlags = VK_DEPENDENCY_BY_REGION_BIT;
+    sub.colorAttachmentCount = hasColor ? 1u : 0u;
+    sub.pColorAttachments = hasColor ? &colorRef : nullptr;
+    sub.pDepthStencilAttachment = hasDepth ? &depthRef : nullptr;
+
+    // External dependencies, not a self-dependency: the renderer barriers
+    // attachments into read-only layouts between passes, and those barriers
+    // have to be visible to the next pass's fragment / depth stages.
+    VkSubpassDependency deps[2]{};
+    deps[0].srcSubpass = VK_SUBPASS_EXTERNAL;
+    deps[0].dstSubpass = 0;
+    deps[0].srcStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+                           VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                           VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                           VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+    deps[0].srcAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+                            VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                            VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    deps[0].dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                           VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                           VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+    deps[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+                            VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                            VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    deps[0].dependencyFlags = VK_DEPENDENCY_BY_REGION_BIT;
+    deps[1].srcSubpass = 0;
+    deps[1].dstSubpass = VK_SUBPASS_EXTERNAL;
+    deps[1].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                           VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+    deps[1].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+                            VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    deps[1].dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT;
+    deps[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT;
+    deps[1].dependencyFlags = VK_DEPENDENCY_BY_REGION_BIT;
+
     VkRenderPassCreateInfo ci{};
     ci.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
-    ci.attachmentCount = 1;
-    ci.pAttachments = &desc;
+    ci.attachmentCount = static_cast<u32>(attachments.size());
+    ci.pAttachments = attachments.data();
     ci.subpassCount = 1;
     ci.pSubpasses = &sub;
-    ci.dependencyCount = 1;
-    ci.pDependencies = &dep;
+    ci.dependencyCount = 2;
+    ci.pDependencies = deps;
     VkRenderPass rp = VK_NULL_HANDLE;
     CheckVk("vkCreateRenderPass", vkCreateRenderPass(m_device, &ci, nullptr, &rp));
-    m_renderPasses[format] = rp;
+    if (rp == VK_NULL_HANDLE) {
+        return VK_NULL_HANDLE;
+    }
+    m_renderPasses[key] = rp;
     return rp;
 }
 
@@ -1144,6 +1380,10 @@ VulkanDevice::VulkanDevice() {
     samplerInfo.maxLod = 1.0f;
     CheckVk("vkCreateSampler", vkCreateSampler(m_device, &samplerInfo, nullptr, &m_sampler));
 
+    samplerInfo.magFilter = VK_FILTER_NEAREST;
+    samplerInfo.minFilter = VK_FILTER_NEAREST;
+    CheckVk("vkCreateSampler", vkCreateSampler(m_device, &samplerInfo, nullptr, &m_depthSampler));
+
     VkDescriptorSetLayoutBinding lightingBindings[4]{};
     lightingBindings[0].binding = 0;
     lightingBindings[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -1152,7 +1392,9 @@ VulkanDevice::VulkanDevice() {
     lightingBindings[1].binding = 1;
     lightingBindings[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     lightingBindings[1].descriptorCount = 1;
-    lightingBindings[1].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    // Vertex stage too: the shadow and main passes take their projections from
+    // the scene block.
+    lightingBindings[1].stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
     lightingBindings[2].binding = 2;
     lightingBindings[2].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     lightingBindings[2].descriptorCount = 1;
@@ -1170,12 +1412,14 @@ VulkanDevice::VulkanDevice() {
 
     VkDescriptorPoolSize poolSizes[2]{};
     poolSizes[0].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    poolSizes[0].descriptorCount = 16;
+    poolSizes[0].descriptorCount = 256;
     poolSizes[1].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    poolSizes[1].descriptorCount = 8;
+    poolSizes[1].descriptorCount = 64;
     VkDescriptorPoolCreateInfo poolCreateInfo{};
     poolCreateInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-    poolCreateInfo.maxSets = 8;
+    // Each pass gets its own descriptor set (the bindings differ per pass, so a
+    // single shared set would alias), and sets are never recycled.
+    poolCreateInfo.maxSets = 64;
     poolCreateInfo.poolSizeCount = 2;
     poolCreateInfo.pPoolSizes = poolSizes;
     CheckVk("vkCreateDescriptorPool",
@@ -1206,6 +1450,7 @@ VulkanDevice::~VulkanDevice() {
         vkDestroyDescriptorSetLayout(m_device, m_lightingSetLayout, nullptr);
     }
     if (m_sampler != VK_NULL_HANDLE) vkDestroySampler(m_device, m_sampler, nullptr);
+    if (m_depthSampler != VK_NULL_HANDLE) vkDestroySampler(m_device, m_depthSampler, nullptr);
     if (m_device != VK_NULL_HANDLE && m_commandPool != VK_NULL_HANDLE) {
         vkDestroyCommandPool(m_device, m_commandPool, nullptr);
     }
@@ -1332,6 +1577,14 @@ std::shared_ptr<IPipeline> VulkanDevice::CreateGraphicsPipeline(const PipelineDe
     ms.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
     ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
 
+    // A depth-only pipeline (shadow pass) has no colour attachment; the legacy
+    // M4 pipelines declare neither, and keep their RGBA8 fallback.
+    VkFormat rtFormat = ToVkFormat(desc.renderTargetFormat);
+    const VkFormat depthVkFormat = ToVkFormat(desc.depthFormat);
+    if (rtFormat == VK_FORMAT_UNDEFINED && depthVkFormat == VK_FORMAT_UNDEFINED) {
+        rtFormat = VK_FORMAT_R8G8B8A8_UNORM;
+    }
+
     VkPipelineDepthStencilStateCreateInfo ds{};
     ds.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
     ds.depthTestEnable = desc.depthFormat != Format::Unknown ? VK_TRUE : VK_FALSE;
@@ -1344,7 +1597,7 @@ std::shared_ptr<IPipeline> VulkanDevice::CreateGraphicsPipeline(const PipelineDe
     cba.blendEnable = VK_FALSE;
     VkPipelineColorBlendStateCreateInfo cb{};
     cb.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
-    cb.attachmentCount = 1;
+    cb.attachmentCount = rtFormat == VK_FORMAT_UNDEFINED ? 0u : 1u;
     cb.pAttachments = &cba;
 
     VkDynamicState dynStates[2] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
@@ -1381,9 +1634,6 @@ std::shared_ptr<IPipeline> VulkanDevice::CreateGraphicsPipeline(const PipelineDe
     stages[1].module = fsModule;
     stages[1].pName = "main";
 
-    VkFormat rtFormat = ToVkFormat(desc.renderTargetFormat);
-    if (rtFormat == VK_FORMAT_UNDEFINED) rtFormat = VK_FORMAT_R8G8B8A8_UNORM;
-
     VkGraphicsPipelineCreateInfo gp{};
     gp.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
     gp.stageCount = 2;
@@ -1397,7 +1647,7 @@ std::shared_ptr<IPipeline> VulkanDevice::CreateGraphicsPipeline(const PipelineDe
     gp.pColorBlendState = &cb;
     gp.pDynamicState = &dyn;
     gp.layout = layout;
-    gp.renderPass = GetRenderPass(rtFormat);
+    gp.renderPass = GetRenderPass(rtFormat, depthVkFormat);
     gp.subpass = 0;
 
     VkPipeline pipe = VK_NULL_HANDLE;

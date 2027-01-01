@@ -14,6 +14,7 @@
 // golden) is untouched.
 #include <banal/core/Base.hpp>
 #include <banal/renderer/RendererPass.hpp>
+#include <string>
 #include <vector>
 
 namespace banal::rhi {
@@ -68,6 +69,44 @@ struct Mat4 {
 // direction. Deterministic — the golden scenes depend on it.
 Mat4 MakeLightViewProj(const Vec3& sunDirection, f32 orthoSize, f32 nearZ, f32 farZ);
 
+// The per-frame uniform block every lighting pass binds at descriptor binding
+// 1 (std430). It carries the light records in the layout above, plus the two
+// projections and the camera frame parameters the depth-based passes need:
+//   offset   0 : light header + records (PackLightBuffer)
+//   offset 400 : mat4 uViewProj       (world -> clip, camera)
+//   offset 464 : mat4 uLightViewProj  (world -> clip, sun)
+//   offset 528 : vec4 uCamera         (ortho half size, near, far, texel size)
+//   offset 544 : vec4 uViewDir        (world-space direction towards camera)
+constexpr u32 kSceneBufferBytes = 1024;
+constexpr u32 kSceneViewProjOffset = 400;
+constexpr u32 kSceneLightViewProjOffset = 464;
+constexpr u32 kSceneCameraOffset = 528;
+constexpr u32 kSceneViewDirOffset = 544;
+
+std::vector<u8> PackSceneBuffer(const std::vector<Light>& lights, const Mat4& viewProj,
+                                const Mat4& lightViewProj, const Vec4& camera,
+                                const Vec4& viewDir);
+
+
+// ------------------------------------------------------------- camera / sun
+// The lighting stack renders with one fixed camera — an orthographic
+// axonometric frame, so goldens stay deterministic — and frames the sun with a
+// fixed orthographic shadow volume. The renderer builds both from these; the
+// golden tests measure the rendered image with them too.
+constexpr Vec3 kLightingSunDirection{0.45f, -1.0f, 0.30f};
+constexpr f32 kLightingSunOrthoSize = 6.0f;
+constexpr f32 kLightingSunNear = 2.0f;
+constexpr f32 kLightingSunFar = 12.0f;
+
+constexpr Vec3 kLightingCameraEye{3.6f, 3.4f, 5.2f};
+constexpr Vec3 kLightingCameraCenter{0.0f, 0.45f, 0.0f};
+constexpr f32 kLightingCameraOrthoSize = 3.4f;
+constexpr f32 kLightingCameraNear = 0.5f;
+constexpr f32 kLightingCameraFar = 40.0f;
+
+// Camera view-projection built from the constants above (world -> clip).
+Mat4 MakeCameraViewProj();
+
 // ---------------------------------------------------------------- pass list
 
 // The fixed pass names the lighting stack appends behind the default three
@@ -88,16 +127,18 @@ const PassList& GetLightingPassList();
 // runtime by the ShaderCompiler like every other shader in the engine.
 //
 // Push-constant layouts (all pipelines use a 96-byte range; the material
-// descriptor stays at offset 0):
-//   shadow depth vertex : pad vec4 @0, params vec4 @16, mat4 lightViewProj @32
-//   PBR fragment        : albedo vec4 @0, params vec4 @16, mat4 lightViewProj @32
-//   composite fragment  : albedo vec4 @0, params vec4 @16
-const char* ShadowDepthVertexGLSL();
+// descriptor stays at offset 0, per-pass parameters live at offset 32):
+//   PBR fragment        : albedo vec4 @0, (metallic, roughness, ao, pad) @16
+//   GTAO fragment       : pass params (radius texels, strength) @32
+//   composite fragment  : pass params (bloom strength, exposure) @32
+// Matrices are NOT push constants: they come from the scene block below.
+std::string SceneBlockGLSL();
+std::string ShadowDepthVertexGLSL();
 const char* ShadowDepthFragmentGLSL();
-const char* LightingMainVertexGLSL();
-const char* LightingMainFragmentGLSL();
+std::string LightingMainVertexGLSL();
+std::string LightingMainFragmentGLSL();
 const char* GTAOVertexGLSL();
-const char* GTAOFragmentGLSL();
+std::string GTAOFragmentGLSL();
 const char* CompositeVertexGLSL();
 const char* CompositeFragmentGLSL();
 
