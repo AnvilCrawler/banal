@@ -225,10 +225,35 @@ void Renderer::Render(const PassList& passList) {
                 cmd->SetMaterialDescriptor(d.mesh->pipeline->GetDesc().material);
             }
 
+            // Engine-level buffer bounds guard: a draw must never read past
+            // the mesh's buffers. A Vulkan draw of an out-of-range index
+            // makes the driver read unmapped vertex memory, so truncate to
+            // whole triangles whose indices are all in range. (The null
+            // backend has its own equivalent guard; this protects every
+            // backend that consumes raw draw counts.)
             if (d.indexed) {
-                cmd->DrawIndexed(d.indexCount, d.instanceCount);
+                u32 safe = d.indexCount;
+                if (d.mesh != nullptr) {
+                    safe = std::min<u32>(safe, static_cast<u32>(d.mesh->indices.size()));
+                    const u32 nv = static_cast<u32>(d.mesh->vertices.size());
+                    u32 good = 0;
+                    while (good + 3 <= safe) {
+                        const u32 i0 = d.mesh->indices[good];
+                        const u32 i1 = d.mesh->indices[good + 1];
+                        const u32 i2 = d.mesh->indices[good + 2];
+                        if (i0 >= nv || i1 >= nv || i2 >= nv) break;
+                        good += 3;
+                    }
+                    safe = good;
+                }
+                cmd->DrawIndexed(safe, d.instanceCount);
             } else {
-                cmd->Draw(d.vertexCount, d.instanceCount);
+                u32 safe = d.vertexCount;
+                if (d.mesh != nullptr) {
+                    safe = std::min<u32>(safe, static_cast<u32>(d.mesh->vertices.size()));
+                    safe -= safe % 3u;
+                }
+                cmd->Draw(safe, d.instanceCount);
             }
         }
 

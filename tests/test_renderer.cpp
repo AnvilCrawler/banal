@@ -549,7 +549,9 @@ BS_TEST_CASE(IndexedDrawRespectsBufferBounds) {
     PipelineDesc pd;
     pd.renderTargetFormat = Format::RGBA8_UNORM;
     mesh.pipeline = dev->CreateGraphicsPipeline(pd);
-    BS_CHECK(mesh.vertexBuffer && mesh.indexBuffer && mesh.pipeline);
+    BS_CHECK(mesh.vertexBuffer != nullptr);
+    BS_CHECK(mesh.indexBuffer != nullptr);
+    BS_CHECK(mesh.pipeline != nullptr);
 
     Material mat;
     mat.albedo = {1.0f, 0.0f, 0.0f, 1.0f};
@@ -627,10 +629,12 @@ BS_TEST_CASE(IndexedDrawSkipsOutOfRangeIndices) {
     renderer.Render(list);
 
     // Out-of-range triangle skipped -> target stays cleared (black).
+    // Readback is RGBA8; alpha comes from the clear colour, so only the
+    // colour channels are asserted.
     const auto& fb = renderer.GetFramebuffer();
-    bool allBlack = !fb.empty();
-    for (std::size_t p = 0; p < fb.size(); ++p)
-        if (fb[p] != 0) allBlack = false;
+    bool allBlack = fb.size() == 16;
+    for (std::size_t p = 0; p + 3 < fb.size(); p += 4)
+        if (fb[p] != 0 || fb[p + 1] != 0 || fb[p + 2] != 0) allBlack = false;
     BS_CHECK(allBlack);
 }
 #endif
