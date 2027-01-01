@@ -24,15 +24,6 @@ const char* StageExtension(Shader::Stage stage) {
     return ".glsl";
 }
 
-const char* StageArg(Shader::Stage stage) {
-    switch (stage) {
-        case Shader::Stage::Vertex:   return "vert";
-        case Shader::Stage::Fragment: return "frag";
-        case Shader::Stage::Compute:  return "comp";
-    }
-    return "frag";
-}
-
 // Run a shell command, capturing combined stdout+stderr and the exit code.
 bool RunCapture(const std::string& cmd, std::string* outLog) {
     // Redirect stderr into stdout so compiler diagnostics are captured.
@@ -58,11 +49,14 @@ std::string TempPath(const std::string& suffix) {
          + std::to_string(counter) + suffix;
 }
 
-// Compile with glslangValidator: -V (SPIR-V) -S <stage> -o <out> <in>.
+// Compile with glslangValidator: -V (SPIR-V) -o <out> <in>. The stage is taken
+// from the temporary source file's extension (.vert/.frag/.comp), which
+// StageExtension() sets above. The -S <stage> flag is intentionally omitted:
+// modern glslang (16.x) lists it in --help but rejects it on the command line,
+// so relying on the extension is the form that compiles across SDK versions.
 bool CompileWithGlslang(const std::string& inGlsl, const std::string& outSpv,
-                        Shader::Stage stage, std::string* outLog) {
-    std::string cmd = "glslangValidator -V -S " + std::string(StageArg(stage))
-                    + " -o \"" + outSpv + "\" \"" + inGlsl + "\"";
+                        Shader::Stage /*stage*/, std::string* outLog) {
+    std::string cmd = "glslangValidator -V -o \"" + outSpv + "\" \"" + inGlsl + "\"";
     return RunCapture(cmd, outLog);
 }
 
