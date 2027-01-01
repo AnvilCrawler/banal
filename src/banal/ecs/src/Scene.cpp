@@ -4,6 +4,7 @@
 #include <banal/ecs/ComponentRegistry.hpp>
 #include <banal/ecs/FileUtil.hpp>
 #include <banal/ecs/Prefab.hpp>
+#include <banal/physics/Transform.hpp>
 
 #include <algorithm>
 #include <utility>
@@ -268,6 +269,27 @@ bool Scene::SetComponentField(Entity entity, const std::string& componentName,
                               const std::string& fieldName, const Json& value) {
     if (!IsAlive(entity)) {
         return false;
+    }
+    // Handle nested field names like Transform.position.x
+    if (fieldName.find('.') != std::string::npos) {
+        std::string dot = fieldName.substr(0, fieldName.find('.'));
+        std::string sub = fieldName.substr(fieldName.find('.') + 1);
+        if (componentName == "Transform") {
+            void* instance = ComponentRegistry::Get().GetRaw(*this, entity, componentName);
+            if (!instance) return false;
+            Transform* t = static_cast<Transform*>(instance);
+            if (dot == "position") {
+                if (sub == "x") t->position.x = value.asFloat();
+                else if (sub == "y") t->position.y = value.asFloat();
+                else if (sub == "z") t->position.z = value.asFloat();
+                else return false;
+                m_worldTransformsDirty = true;
+                if (!GetPrefabInstanceId(entity).empty() && componentName != "PrefabInstance") {
+                    RecordPrefabOverride(entity, componentName, fieldName);
+                }
+                return true;
+            }
+        }
     }
     if (!ApplyComponentField(entity, componentName, fieldName, value)) {
         return false;
