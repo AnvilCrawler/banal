@@ -134,6 +134,10 @@ public:
 
     const char* GetName() const override { return "Vulkan (offscreen)"; }
 
+    // Resets the per-frame lighting descriptor pool; call only when the
+    // queue is idle (VulkanCommandBuffer::End does exactly that).
+    void ResetLightingPool();
+
     std::shared_ptr<IResource> CreateResource(const ResourceDesc& desc) override;
     std::shared_ptr<IResourceView> CreateView(const ResourceViewDesc& desc) override;
     std::shared_ptr<ICommandBuffer> CreateCommandBuffer() override;
@@ -199,6 +203,11 @@ private:
 
     bool IsHeadlessSurfaceSupported() const { return m_headlessSupported; }
 };
+
+// ---------------------------------------------------------------- ResetLightingPool method definition
+void VulkanDevice::ResetLightingPool() {
+    if (m_lightingPool != VK_NULL_HANDLE) vkResetDescriptorPool(m_device, m_lightingPool, 0);
+}
 
 // ---------------------------------------------------------------- memory helpers (after VulkanDevice)
 
@@ -1118,6 +1127,7 @@ void VulkanCommandBuffer::End() {
     VkResult sr = vkQueueSubmit(m_device->GetQueue(), 1, &submit, VK_NULL_HANDLE);
     if (sr != VK_SUCCESS) m_bad = true;
     if (vkQueueWaitIdle(m_device->GetQueue()) != VK_SUCCESS) m_bad = true;
+    m_device->ResetLightingPool();
 
     vkFreeCommandBuffers(m_device->GetVkDevice(), m_device->GetCommandPool(), 1, &m_cmd);
     m_cmd = VK_NULL_HANDLE;
@@ -1432,6 +1442,7 @@ VkDescriptorSet VulkanDevice::AllocLightingSet() {
     info.descriptorPool = m_lightingPool;
     info.descriptorSetCount = 1;
     info.pSetLayouts = &m_lightingSetLayout;
+
     VkDescriptorSet set = VK_NULL_HANDLE;
     CheckVk("vkAllocateDescriptorSets", vkAllocateDescriptorSets(m_device, &info, &set));
     return set;
