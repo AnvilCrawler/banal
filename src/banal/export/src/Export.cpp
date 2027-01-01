@@ -243,7 +243,7 @@ void WriteRunScripts(const fs::path& gameDir, const std::string& gameName) {
 
     const std::string bat =
         "@echo off\r\n"
-        "\"%~dp0banalRuntime\" --pak \"%~dp0Assets\\\" + gameName + \".bpak\" %*\r\n";
+        "\"%~dp0banalRuntime\" --pak \"%~dp0Assets\\" + gameName + ".bpak\" %*\r\n";
     WriteTextFile(gameDir / "run.bat", bat);
 }
 

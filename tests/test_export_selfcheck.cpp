@@ -111,3 +111,41 @@ BS_TEST_CASE(export_normal_works) {
     BS_CHECK(result.ok);
     BS_CHECK(fs::exists(fs::path{result.pakPath}));
 }
+
+// run.bat is a plain-ASCII CRLF batch file that calls the runtime with the .bpak.
+BS_TEST_CASE(run_bat_is_ascii_crlf) {
+    const fs::path root{BANAL_EXPORT_TEST_PROJECT_DIR};
+    const fs::path projectDir = root / "project";
+    MakeProject(projectDir);
+    const fs::path outDir = root / "out";
+
+    ExportOptions options;
+    options.projectDir = projectDir.generic_string();
+    options.outputDir = outDir.generic_string();
+    options.gameName = "ExportGame";
+    options.runSmokeTest = false;
+
+    const ExportResult result = ExportProject(options);
+    BS_CHECK(result.ok);
+
+    const fs::path batPath = fs::path{result.outputPath} / "run.bat";
+    BS_CHECK(fs::exists(batPath));
+    const std::string bat = ReadFile(batPath);
+    // Exact bytes: the game name is interpolated, not emitted literally.
+    const std::string expected =
+        "@echo off\r\n"
+        "\"%~dp0banalRuntime\" --pak \"%~dp0Assets\\ExportGame.bpak\" %*\r\n";
+    BS_CHECK(bat == expected);
+    // Strictly plain ASCII.
+    for (char c : bat) {
+        BS_CHECK(static_cast<unsigned char>(c) < 128);
+    }
+    // CRLF line endings throughout: every '\n' is preceded by a '\r'.
+    BS_CHECK(bat.find("\r\n") != std::string::npos);
+    for (std::size_t i = 0; i < bat.size(); ++i) {
+        if (bat[i] == '\n') {
+            const bool precededByCr = (i > 0) && (bat[i - 1] == '\r');
+            BS_CHECK(precededByCr);
+        }
+    }
+}
