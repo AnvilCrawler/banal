@@ -70,9 +70,10 @@ Json ValueToJson(const F& v) {
 template<typename F>
 void JsonToValue(const Json& j, F& out) {
     if (g_reflected<F> != nullptr) {
-        F temp;
-        DeserializeInto(&temp, *g_reflected<F>, j);
-        out = temp;
+        // Deserialize in place: DeserializeInto only touches fields present in
+        // the JSON, so a partial write (e.g. only x of a position) preserves
+        // the untouched fields instead of zeroing them via a fresh temporary.
+        DeserializeInto(&out, *g_reflected<F>, j);
         return;
     }
     if constexpr (std::is_same_v<F, bool>) {

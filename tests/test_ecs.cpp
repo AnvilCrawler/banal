@@ -497,6 +497,30 @@ BS_TEST_CASE(SystemUpdateRunsTransformPropagationAndDefersDestroy) {
 // scene file
 // ---------------------------------------------------------------------------
 
+// Regression: writing one field of a component (e.g. only x of a position)
+// must preserve the untouched fields. The reflected-type path used to
+// deserialize into a fresh temporary and assign the whole struct, zeroing
+// every field the JSON did not mention.
+BS_TEST_CASE(PartialComponentFieldWritePreservesSiblings) {
+    Scene scene;
+    const Entity entity = scene.CreateEntity("E");
+    scene.AddComponent<Transform>(entity);
+    BS_CHECK(scene.SetComponentField(entity, "Transform", "position",
+                                     Json(std::map<std::string, Json>{{"x", Json(1.0)}, {"y", Json(2.0)}, {"z", Json(3.0)}})));
+    const auto* tf = scene.GetComponent<Transform>(entity);
+    BS_CHECK(tf != nullptr);
+    BS_CHECK(tf->position.x == 1.0f);
+    BS_CHECK(tf->position.y == 2.0f);
+    BS_CHECK(tf->position.z == 3.0f);
+
+    // Now write only x: y and z must keep their values.
+    BS_CHECK(scene.SetComponentField(entity, "Transform", "position",
+                                     Json(std::map<std::string, Json>{{"x", Json(5.0)}})));
+    BS_CHECK(tf->position.x == 5.0f);
+    BS_CHECK(tf->position.y == 2.0f);
+    BS_CHECK(tf->position.z == 3.0f);
+}
+
 BS_TEST_CASE(SceneSaveLoadRoundTrip) {
     Scene scene("Levels/Test");
     scene.GetSettings().gravity = Vec3{0.0f, -3.7f, 0.0f};
