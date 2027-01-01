@@ -13,6 +13,7 @@ add_library(banalecs
 
 target_include_directories(banalecs PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
+    "${CMAKE_SOURCE_DIR}/src/banal/physics/include"
 )
 
 target_compile_features(banalecs PUBLIC cxx_std_20)
