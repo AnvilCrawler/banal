@@ -24,6 +24,9 @@ target_include_directories(banaleditorimgui
 
 target_compile_features(banaleditorimgui PUBLIC cxx_std_20)
 
+# Vulkan owns the pixels: GLFW must not pull in GL/gl.h (not shipped here).
+target_compile_definitions(banaleditorimgui PRIVATE GLFW_INCLUDE_NONE=1)
+
 # The model (banaleditor) + renderer (device handles, GLFW window API) are the
 # only runtime dependencies; glfw + Vulkan come in transitively from the
 # renderer's windowing/Vulkan setup.

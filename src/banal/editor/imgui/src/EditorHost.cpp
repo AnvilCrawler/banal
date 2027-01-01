@@ -7,6 +7,11 @@
 
 #include <banal/renderer/RendererDevice.hpp>
 
+#include <GLFW/glfw3.h>  // GLFW_INCLUDE_NONE is set on this target
+#include <imgui.h>
+#include <imgui_impl_glfw.h>
+#include <imgui_impl_vulkan.h>
+
 #include <string>
 
 namespace banal::editor {
@@ -28,6 +33,7 @@ EditorHost::EditorHost(Ref<EditorModel> model, bool windowing, banal::rhi::IDevi
 
 EditorHost::~EditorHost() {
     if (m_ctx != nullptr) {
+        if (m_glfwInit) ImGui_ImplGlfw_Shutdown();
         ImGui_ImplVulkan_Shutdown();
         ImGui::DestroyContext(m_ctx);
         m_ctx = nullptr;
@@ -51,7 +57,15 @@ bool EditorHost::InitVulkan() {
     }
 
     // Dynamic rendering + a backend-managed descriptor pool: no render pass or
-    // framebuffer to set up, which keeps the headless path minimal.
+    // framebuffer to set up, which keeps the headless path minimal. Load the
+    // extension entry points through our instance first (the backend does not
+    // resolve vkCmdBeginRendering*KHR without this).
+    ImGui_ImplVulkan_LoadFunctions(
+        VK_API_VERSION_1_3,
+        [](const char* name, void* user_data) -> PFN_vkVoidFunction {
+            return vkGetInstanceProcAddr(static_cast<VkInstance>(user_data), name);
+        },
+        reinterpret_cast<void*>(handles.instance));
     ImGui_ImplVulkan_InitInfo initInfo{};
     initInfo.Instance = handles.instance;
     initInfo.PhysicalDevice = handles.physical;
@@ -60,6 +74,7 @@ bool EditorHost::InitVulkan() {
     initInfo.Queue = handles.queue;
     initInfo.DescriptorPoolSize = 1000;
     initInfo.ImageCount = 16;
+    initInfo.MinImageCount = 2;
     initInfo.UseDynamicRendering = true;
     if (!ImGui_ImplVulkan_Init(&initInfo)) {
         m_error = "ImGui_ImplVulkan_Init failed";
@@ -67,13 +82,22 @@ bool EditorHost::InitVulkan() {
         m_ctx = nullptr;
         return false;
     }
-    if (!ImGui_ImplVulkan_CreateFontsTexture()) {
-        m_error = "ImGui_ImplVulkan_CreateFontsTexture failed";
+    // ImGui 1.92 uploads font atlas textures automatically through the
+    // backend's texture update path (ImGui_ImplVulkan_UpdateTexture); there
+    // is no explicit font-texture step anymore.
+
+    // Interactive input: route the GLFW window's mouse/keyboard to ImGui.
+    auto* glfwWindow = m_window != nullptr
+                           ? static_cast<GLFWwindow*>(m_window->GetPlatformSurfaceHandle())
+                           : nullptr;
+    if (glfwWindow == nullptr || !ImGui_ImplGlfw_InitForVulkan(glfwWindow, true)) {
+        m_error = "ImGui_ImplGlfw_InitForVulkan failed";
         ImGui_ImplVulkan_Shutdown();
         ImGui::DestroyContext(m_ctx);
         m_ctx = nullptr;
         return false;
     }
+    m_glfwInit = true;
     return true;
 }
 
@@ -131,6 +155,12 @@ bool EditorHost::RunFrame(double frameTimeMs) {
     if (!m_ready) {
         m_error = "host not ready";
         return false;
+    }
+    // The GLFW null platform reports no framebuffer size; keep ImGui's
+    // display size at the window's logical size so NewFrame is valid.
+    ImGuiIO& io = ImGui::GetIO();
+    if (io.DisplaySize.x <= 0.0f || io.DisplaySize.y <= 0.0f) {
+        io.DisplaySize = ImVec2(1280.0f, 720.0f);
     }
     m_model->Update(frameTimeMs, m_frameCount);
     ImGui::NewFrame();

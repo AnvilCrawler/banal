@@ -52,8 +52,9 @@ private:
     Ref<EditorModel> m_model;
     bool m_windowing;
     banal::rhi::IDevice& m_device;
-    std::unique_ptr<banal::rhi::IWindow> m_window;
+    std::shared_ptr<banal::rhi::IWindow> m_window;
     bool m_ready = false;
+    bool m_glfwInit = false;
     std::string m_error;
 
     ImGuiContext* m_ctx = nullptr;

@@ -25,17 +25,17 @@ using namespace banal::ecs;
 TEST_CASE("imgui editor renders a headless frame") {
     // Build a small scene the editor can render.
     auto scene = Ref<Scene>::Create("EditorScene");
-    auto model = std::make_unique<EditorModel>(scene);
+    auto model = Ref<EditorModel>::Create(scene);
     auto& surface = model->Surface();
-    BS_CHECK(surface.CreateEntity("Root") == CommandError::None);
+    CHECK(surface.CreateEntity("Root") == CommandError::None);
     Entity root = surface.Scene().GetEntities()[0];
-    BS_CHECK(surface.CreateEntity("Child") == CommandError::None);
+    CHECK(surface.CreateEntity("Child") == CommandError::None);
     Entity child = surface.Scene().GetEntities().back();
-    BS_CHECK(surface.SetParent(child, root) == CommandError::None);
-    BS_CHECK(surface.Select(root) == CommandError::None);
-    model->Update(0.016, 1);
+    CHECK(surface.SetParent(child, root) == CommandError::None);
+    CHECK(model->Select(root) == CommandError::None);
+    model->Update(16.0, 1);
 
-    auto device = CreateVulkanDevice();
+    auto device = rhi::CreateVulkanDevice();
     if (device == nullptr) return;  // no Vulkan available in this environment
 
     // windowing=true -> GLFW null platform + ImGui Vulkan backend.
