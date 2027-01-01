@@ -128,7 +128,6 @@ private:
         if (m_text.compare(m_pos, 4, "-inf") == 0) { m_pos += 4; return Json(-std::numeric_limits<f64>::infinity()); }
         if (m_text.compare(m_pos, 3, "nan") == 0) { m_pos += 3; return Json(std::numeric_limits<f64>::quiet_NaN()); }
         size_t start = m_pos;
-        size_t start = m_pos;
         if (peek() == '-') get();
         while (std::isdigit(static_cast<unsigned char>(peek()))) get();
         bool isFloat = false;
