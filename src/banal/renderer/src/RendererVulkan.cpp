@@ -142,6 +142,13 @@ public:
     const VkPhysicalDeviceMemoryProperties& GetMemoryProperties() const { return m_memoryProperties; }
     ResourceId NextId() { return ++m_nextId; }
 
+    // Raw Vulkan handles, exposed so external subsystems (e.g. the ImGui Vulkan
+    // backend) can share this device instead of creating a second one.
+    VkInstance GetInstance() const { return m_instance; }
+    VkPhysicalDevice GetPhysicalDevice() const { return m_physical; }
+    uint32_t GetQueueFamily() const { return m_queueFamily; }
+    VkSurfaceKHR GetSurface() const { return m_surface; }
+
 #ifdef BS_RENDERER_WINDOWING
     // Headless swapchain smoke: swapchain on the headless surface, one clear
     // frame rendered + presented, pixels read back as RGBA. Implemented at the
@@ -166,7 +173,6 @@ private:
     std::unordered_map<VkFormat, VkRenderPass> m_renderPasses;
 
     bool IsHeadlessSurfaceSupported() const { return m_headlessSupported; }
-    VkSurfaceKHR GetSurface() const { return m_surface; }
 };
 
 // ---------------------------------------------------------------- memory helpers (after VulkanDevice)
@@ -1472,6 +1478,20 @@ std::shared_ptr<IDevice> CreateVulkanDevice() {
         fprintf(stderr, "banal/renderer: VulkanDevice constructor failed (unknown exception)\n");
         return nullptr;
     }
+}
+
+VulkanHandles GetVulkanHandles(IDevice& device) {
+    auto* vulkan = dynamic_cast<VulkanDevice*>(&device);
+    if (vulkan == nullptr) return VulkanHandles{};
+    return VulkanHandles{
+        vulkan->GetInstance(),
+        vulkan->GetPhysicalDevice(),
+        vulkan->GetVkDevice(),
+        vulkan->GetQueue(),
+        vulkan->GetCommandPool(),
+        vulkan->GetSurface(),
+        vulkan->GetQueueFamily(),
+    };
 }
 
 #ifdef BS_RENDERER_WINDOWING

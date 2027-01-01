@@ -40,4 +40,24 @@ std::shared_ptr<IDevice> CreateNullDevice();
 std::shared_ptr<IDevice> CreateVulkanDevice();
 #endif
 
+// Raw Vulkan handles for external subsystems (e.g. the ImGui Vulkan backend).
+// The VulkanDevice already created a working instance/physical-device/device/
+// queue/surface for the headless swapchain smoke test; these expose the same
+// objects so an external renderer can share them instead of building a second
+// device. Returns a zeroed struct for any non-Vulkan device.
+#ifdef BS_RENDERER_HAS_VULKAN
+#include <vulkan/vulkan.h>
+
+struct VulkanHandles {
+    VkInstance instance = VK_NULL_HANDLE;
+    VkPhysicalDevice physical = VK_NULL_HANDLE;
+    VkDevice device = VK_NULL_HANDLE;
+    VkQueue queue = VK_NULL_HANDLE;
+    VkCommandPool commandPool = VK_NULL_HANDLE;
+    VkSurfaceKHR surface = VK_NULL_HANDLE;
+    uint32_t queueFamily = 0;
+};
+VulkanHandles GetVulkanHandles(IDevice& device);
+#endif
+
 } // namespace banal::rhi

@@ -8,6 +8,7 @@
 # a standalone executable, verified by the CI symbol check).
 add_library(banaleditor STATIC
     src/EditorCommand.cpp
+    src/EditorModel.cpp
     src/Panels.cpp
     src/PlayModeController.cpp
     src/EditorCommandSurface.cpp
