@@ -118,8 +118,8 @@ public:
         m_hasMaterial = true;
     }
 
-    void Draw(u32 vertexCount, u32) override { Rasterize(vertexCount, false); }
-    void DrawIndexed(u32 indexCount, u32) override { Rasterize(indexCount, true); }
+    void Draw(u32 vertexCount, u32) override { Rasterize(vertexCount / 3u, false); }
+    void DrawIndexed(u32 indexCount, u32) override { Rasterize(indexCount / 3u, true); }
     void Dispatch(u32, u32, u32) override {}
 
 private:
@@ -161,9 +161,12 @@ private:
         };
 
         for (u32 t = 0; t < primCount; ++t) {
+            // Truncated index/vertex buffers must skip, not read past the end.
+            if (indexed && t * 3u + 2u >= ni) break;
             const u32 i0 = indexed ? idx[t * 3] : t * 3;
             const u32 i1 = indexed ? idx[t * 3 + 1] : t * 3 + 1;
             const u32 i2 = indexed ? idx[t * 3 + 2] : t * 3 + 2;
+            if (i0 >= nv || i1 >= nv || i2 >= nv) continue;
             const Vertex& v0 = fetch(i0);
             const Vertex& v1 = fetch(i1);
             const Vertex& v2 = fetch(i2);
