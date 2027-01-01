@@ -6,6 +6,7 @@
 #include <unistd.h>
 
 #include <cerrno>
+#include <cctype>
 #include <cstring>
 #include <string>
 
@@ -33,6 +34,37 @@ bool ReadExact(int fd, char* buf, size_t count) {
     return true;
 }
 
+// Case-insensitive HTTP header lookup (RFC 7230: field names are
+// case-insensitive). Finds `lowerName` (already lowercase) as a whole field
+// name at line start and returns its trimmed value.
+bool FindHeader(const std::string& headers, const char* lowerName, std::string& value) {
+    const size_t nameLen = strlen(lowerName);
+    size_t lineStart = 0;
+    while (lineStart < headers.size()) {
+        size_t lineEnd = headers.find('\n', lineStart);
+        if (lineEnd == std::string::npos) lineEnd = headers.size();
+        // Field name runs up to ':'; compare case-insensitively.
+        size_t colon = headers.find(':', lineStart);
+        if (colon != std::string::npos && colon < lineEnd && colon - lineStart == nameLen) {
+            bool match = true;
+            for (size_t i = 0; i < nameLen && match; ++i) {
+                match = tolower(static_cast<unsigned char>(headers[lineStart + i])) == lowerName[i];
+            }
+            if (match) {
+                size_t v = colon + 1;
+                while (v < lineEnd && (headers[v] == ' ' || headers[v] == '\t')) ++v;
+                size_t vend = lineEnd;
+                while (vend > v && (headers[vend - 1] == ' ' || headers[vend - 1] == '\t')) --vend;
+                if (vend > v && headers[vend - 1] == '\r') --vend;
+                value = headers.substr(v, vend - v);
+                return true;
+            }
+        }
+        lineStart = lineEnd + 1;
+    }
+    return false;
+}
+
 // Read the request up to and including the body. Fills `outRequest`.
 bool ReadRequest(int fd, std::string& outRequest) {
     std::string buffer;
@@ -54,18 +86,11 @@ bool ReadRequest(int fd, std::string& outRequest) {
             }
             continue;
         }
-        // Parse Content-Length from the header block.
+        // Parse Content-Length from the header block (case-insensitive).
         std::string headerBlock = buffer.substr(0, headerEnd);
-        size_t pos = 0;
-        while ((pos = headerBlock.find("content-length:", pos)) != std::string::npos) {
-            pos += strlen("content-length:");
-            while (pos < headerBlock.size() && headerBlock[pos] == ' ') {
-                ++pos;
-            }
-            size_t end = headerBlock.find_first_of("\r\n", pos);
-            contentLength =
-                static_cast<size_t>(strtoull(headerBlock.substr(pos, end - pos).c_str(), nullptr, 10));
-            break;
+        std::string lengthValue;
+        if (FindHeader(headerBlock, "content-length", lengthValue)) {
+            contentLength = static_cast<size_t>(strtoull(lengthValue.c_str(), nullptr, 10));
         }
         size_t bodyStart = headerEnd + 4;
         size_t haveBody = buffer.size() - bodyStart;
@@ -151,6 +176,10 @@ bool HttpServer::Start(const std::string& host, int port, Handler handler, int* 
 void HttpServer::Stop() {
     if (m_running.exchange(false)) {
         if (m_listenFd >= 0) {
+            // Closing an fd does not wake a thread blocked in accept() on
+            // it; without the shutdown() the join below can hang forever if
+            // the accept thread already entered accept().
+            shutdown(m_listenFd, SHUT_RDWR);
             close(m_listenFd);
             m_listenFd = -1;
         }
@@ -179,21 +208,17 @@ void HttpServer::AcceptLoop() {
             std::string::size_type headerEnd = request.find("\r\n\r\n");
             if (headerEnd != std::string::npos) {
                 std::string headers = request.substr(0, headerEnd);
-                std::string::size_type pos = 0;
-                while ((pos = headers.find("authorization:", pos)) != std::string::npos) {
-                    pos += strlen("authorization:");
-                    while (pos < headers.size() && headers[pos] == ' ') {
-                        ++pos;
-                    }
-                    std::string::size_type end = headers.find_first_of("\r\n", pos);
-                    authHeader = headers.substr(pos, end - pos);
-                    break;
-                }
+                FindHeader(headers, "authorization", authHeader);
             }
             std::string responseBody;
             int status = 200;
+            // Hand the handler the body only; the raw request line/headers are
+            // not JSON and must not reach the JSON-RPC parser.
+            std::string body = headerEnd != std::string::npos
+                                   ? request.substr(headerEnd + 4)
+                                   : request;
             try {
-                m_handler(request, authHeader, responseBody, status);
+                m_handler(body, authHeader, responseBody, status);
             } catch (const std::exception& e) {
                 responseBody = std::string("{\"error\":\"") + e.what() + "\"}";
                 status = 500;

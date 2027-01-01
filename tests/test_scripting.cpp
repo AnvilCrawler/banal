@@ -343,6 +343,61 @@ BS_TEST_CASE(scripting_watchdog_stops_a_runaway_script) {
     BS_CHECK(runtime.system->IsAttached(entity));
 }
 
+// The watchdog must catch every loop shape, not just the one the test above
+// happens to use. A debug-hook blind spot in any loop construct means a
+// runaway script of that shape hangs the process (bug report: "Lua script
+// hang — the script never returned"). If a construct is unhookable this
+// test hangs and ctest times it out, which is the failure signal.
+namespace {
+
+bool WatchdogStops(const char* name, const std::string& loopBody) {
+    Runtime runtime;
+    const fs::path path = WriteScript(
+        name,
+        "local Class = { frames = 0 }\n"
+        "function Class.update(self, dt)\n"
+        "    self.frames = self.frames + 1\n"
+        "    if self.frames == 1 then\n"
+        + loopBody +
+        "    end\n"
+        "end\n"
+        "return Class\n");
+    const ecs::Entity entity = runtime.scene.CreateEntity("runner");
+    runtime.scene.AddComponent<ecs::Transform>(entity);
+    runtime.scene.AddComponent<ecs::ScriptComponent>(entity).scriptPath = path.string();
+    runtime.system->GetEngine().SetWatchdogBudget(50000);
+    for (int frame = 0; frame < 4; ++frame) {
+        runtime.Tick();
+        if (runtime.FrameErrorContains("watchdog")) return true;
+    }
+    return false;
+}
+
+} // namespace
+
+BS_TEST_CASE(scripting_watchdog_covers_loop_shapes) {
+    // Empty body: pure jump, no memory traffic at all.
+    BS_CHECK(WatchdogStops("wd_empty.lua", "        while true do end\n"));
+    // Local-state loop: no globals, arithmetic only.
+    BS_CHECK(WatchdogStops("wd_local.lua",
+        "        local i = 0\n        while true do i = i + 1 end\n"));
+    // Numeric for over the full integer range.
+    BS_CHECK(WatchdogStops("wd_for.lua",
+        "        for i = 1, math.maxinteger do end\n"));
+    // Allocation loop: forces GC work inside the loop.
+    BS_CHECK(WatchdogStops("wd_alloc.lua",
+        "        while true do local t = {} end\n"));
+    // Unbounded recursion: deep calls, not just jumps.
+    BS_CHECK(WatchdogStops("wd_recurse.lua",
+        "        local function boom(n) return boom(n + 1) end\n"
+        "        boom(1)\n"));
+    // A loop entered after a coroutine park/resume: the resumed thread must
+    // still carry a working hook on every frame.
+    BS_CHECK(WatchdogStops("wd_after_wait.lua",
+        "        banal.wait(0.05)\n"
+        "        while true do end\n"));
+}
+
 // --- coroutines -------------------------------------------------------------
 
 BS_TEST_CASE(scripting_coroutine_wait_parks_an_entity) {
