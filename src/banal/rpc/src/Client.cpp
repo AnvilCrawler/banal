@@ -7,6 +7,7 @@
 #include <unistd.h>
 
 #include <cerrno>
+#include <cctype>
 #include <cstring>
 #include <sstream>
 
@@ -64,19 +65,33 @@ bool SendRecv(int fd, const std::string& request, std::string& response) {
     if (headerEnd == std::string::npos) {
         return false;
     }
-    // Parse Content-Length from the headers.
+    // Parse Content-Length from the headers (case-insensitive: the server
+    // sends "Content-Length", RFC 7230 says field names are case-insensitive).
     std::string headers = raw.substr(0, headerEnd);
     size_t contentLength = 0;
-    size_t pos = 0;
-    while ((pos = headers.find("content-length:", pos)) != std::string::npos) {
-        pos += strlen("content-length:");
-        while (pos < headers.size() && headers[pos] == ' ') {
-            ++pos;
+    {
+        const char* lowerName = "content-length";
+        const size_t nameLen = strlen(lowerName);
+        size_t lineStart = 0;
+        while (lineStart < headers.size()) {
+            size_t lineEnd = headers.find('\n', lineStart);
+            if (lineEnd == std::string::npos) lineEnd = headers.size();
+            size_t colon = headers.find(':', lineStart);
+            if (colon != std::string::npos && colon < lineEnd && colon - lineStart == nameLen) {
+                bool match = true;
+                for (size_t i = 0; i < nameLen && match; ++i) {
+                    match = tolower(static_cast<unsigned char>(headers[lineStart + i])) == lowerName[i];
+                }
+                if (match) {
+                    size_t v = colon + 1;
+                    while (v < lineEnd && (headers[v] == ' ' || headers[v] == '\t')) ++v;
+                    contentLength = static_cast<size_t>(
+                        strtoull(headers.substr(v, lineEnd - v).c_str(), nullptr, 10));
+                    break;
+                }
+            }
+            lineStart = lineEnd + 1;
         }
-        size_t end = headers.find_first_of("\r\n", pos);
-        contentLength = static_cast<size_t>(strtoull(headers.substr(pos, end - pos).c_str(),
-                                                     nullptr, 10));
-        break;
     }
     size_t bodyStart = headerEnd + 4;
     size_t have = raw.size() - bodyStart;

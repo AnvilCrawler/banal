@@ -152,6 +152,7 @@ endif()
 add_executable(banal_rpc_tests
     test_main.cpp
     test_rpc.cpp
+    test_rpc_http_case_insensitive.cpp
 )
 target_include_directories(banal_rpc_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(banal_rpc_tests PRIVATE banalrpc banalecs)

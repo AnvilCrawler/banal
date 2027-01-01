@@ -24,27 +24,30 @@ std::string McpServer::ProcessFrame(const std::string& input) {
         id = request["id"];
     }
     const std::string method =
-        request.isObject() && request.contains("method") ? request["method"].asString() : "";
+        request.isObject() && request.contains("method") && request["method"].isString()
+            ? request["method"].asString() : "";
     banal::Json params;
     if (request.isObject() && request.contains("params")) {
         params = request["params"];
     }
 
-    banal::Json response;
+    banal::Json result;
     if (method == "initialize") {
-        response = HandleInitialize();
+        result = HandleInitialize();
     } else if (method == "tools/list") {
-        response = HandleToolsList();
+        result = HandleToolsList();
     } else if (method == "tools/call") {
-        response = HandleToolsCall(params);
+        result = HandleToolsCall(params);
     } else if (method == "ping") {
-        response = banal::Json();
-        response.set("jsonrpc", banal::Json(std::string("2.0")));
-        response.set("id", id);
-        response.set("result", banal::Json());
+        result = banal::Json(std::map<std::string, banal::Json>{});
     } else {
-        response = JsonRpcError(id, method);
+        return JsonRpcError(id, method).dump();
     }
+    // JSON-RPC 2.0 requires the envelope on every response, not just errors.
+    banal::Json response;
+    response.set("jsonrpc", banal::Json(std::string("2.0")));
+    response.set("id", id);
+    response.set("result", std::move(result));
     return response.dump();
 }
 
@@ -97,7 +100,16 @@ banal::Json McpServer::HandleToolsCall(const banal::Json& params) {
     if (params.contains("arguments")) {
         args = params["arguments"];
     }
-    CommandResult res = command->Invoke(m_context, args);
+    // A command failure must surface as a tool error, not kill the server:
+    // lookups like entity.get throw std::runtime_error for missing entities.
+    CommandResult res;
+    try {
+        res = command->Invoke(m_context, args);
+    } catch (const std::exception& e) {
+        result.set("isError", banal::Json(true));
+        result.set("content", BadInput(std::string("tool failed: ") + e.what()));
+        return result;
+    }
     result.set("isError", banal::Json(!res.ok));
     banal::Json payload = res.data;
     payload.set("ok", banal::Json(res.ok));
