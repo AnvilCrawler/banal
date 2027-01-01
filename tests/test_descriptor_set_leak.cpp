@@ -20,6 +20,9 @@
 
 #include <vector>
 
+// Everything below needs the real Vulkan backend (CreateVulkanDevice).
+#ifdef BS_RENDERER_HAS_VULKAN
+
 namespace {
 
 using namespace banal;
@@ -102,3 +105,5 @@ BS_TEST_CASE(VulkanLighting100FramesDescriptorPoolDiscipline) {
         BS_CHECK(renderer.GetDrawCalls() > 0u);
     }
 }
+
+#endif  // BS_RENDERER_HAS_VULKAN

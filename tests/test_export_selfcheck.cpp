@@ -297,7 +297,9 @@ BS_TEST_CASE(failed_reexport_preserves_previous_build) {
     options.runtimePath = runtime.generic_string();
     const ExportResult third = ExportProject(options);
     BS_CHECK(third.ok);
-    fs::remove_all(root);
+    // Only this case's own destination: root also holds artifacts other ctest
+    // entries (export_runtime_smoke) read after this binary finishes.
+    fs::remove_all(outDir);
 }
 
 // A destination folder whose game.manifest.json is NOT ours (a user's own
@@ -324,5 +326,7 @@ BS_TEST_CASE(foreign_manifest_folder_is_never_wiped) {
     BS_CHECK(result.message.find("refusing") != std::string::npos);
     BS_CHECK(ReadFile(dest / "game.manifest.json") == "{\"hello\":\"world\"}\n");
     BS_CHECK(ReadFile(dest / "keep-me.txt") == "precious user data");
-    fs::remove_all(root);
+    // Only this case's own destination: root also holds artifacts other ctest
+    // entries (export_runtime_smoke) read after this binary finishes.
+    fs::remove_all(outDir);
 }
