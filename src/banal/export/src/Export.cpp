@@ -569,6 +569,16 @@ ExportResult ExportProject(const ExportOptions& options) {
     }
 
     std::error_code ec;
+    // Collect exportable files before deleting any output.
+    std::vector<CollectedFile> files;
+    CollectFiles(projectDir, gameDir, files);
+    // Ensure the export destination does not overlap the project.
+    const auto projectCanon = fs::weakly_canonical(projectDir, ec);
+    const auto gameCanon = fs::weakly_canonical(gameDir, ec);
+    if (projectCanon == gameCanon || fs::exists(projectCanon, ec) && fs::equivalent(projectCanon, gameCanon, ec) || fs::exists(gameCanon, ec) && fs::equivalent(projectCanon, gameCanon, ec)) {
+        result.message = "export destination overlaps project directory; aborting";
+        return result;
+    }
     fs::remove_all(gameDir, ec);
     ec.clear();
     fs::create_directories(assetsDir, ec);
@@ -577,8 +587,6 @@ ExportResult ExportProject(const ExportOptions& options) {
         return result;
     }
 
-    std::vector<CollectedFile> files;
-    CollectFiles(projectDir, gameDir, files);
     std::sort(files.begin(), files.end(), [](const CollectedFile& a, const CollectedFile& b) {
         return a.pakName < b.pakName;
     });
