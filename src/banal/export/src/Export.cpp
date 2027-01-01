@@ -9,6 +9,7 @@
 #include <cctype>
 #include <cstdlib>
 #include <filesystem>
+#include <random>
 #include <fstream>
 #include <iterator>
 #include <sstream>
@@ -378,10 +379,29 @@ bool IsUnderOrEqual(const fs::path& path, const fs::path& ancestor) {
 // .app bundle). Only prior-export directories are ever replaced, so an
 // arbitrary existing folder — the project's Assets/, or any unrelated
 // directory — is never wiped by an export.
+// True when `dir` is output this exporter produced before (flat layout or
+// .app bundle). Only prior-export directories are ever replaced, so an
+// arbitrary existing folder — the project's Assets/, or any unrelated
+// directory — is never wiped by an export.
+//
+// The marker file must also carry our own format tag: a source folder that
+// happens to contain its own game.manifest.json (any JSON the user wrote)
+// is NOT export output and must never be treated as such.
 bool IsPriorExport(const fs::path& dir) {
     std::error_code ec;
-    return fs::exists(dir / "game.manifest.json", ec) ||
-           fs::exists(dir / "Contents" / "Resources" / "game.manifest.json", ec);
+    std::string text;
+    if (ReadFileText(dir / "game.manifest.json", &text) ||
+        ReadFileText(dir / "Contents" / "Resources" / "game.manifest.json", &text)) {
+        try {
+            const Json manifest = Json::parse(text);
+            return manifest.isObject() && manifest.contains("format") &&
+                   manifest["format"].isString() &&
+                   manifest["format"].asString() == "banal.export";
+        } catch (...) {
+            return false;  // not valid JSON: certainly not our output
+        }
+    }
+    return false;
 }
 
 // Guard run before remove_all(dir) on any export destination. Refuses when
@@ -404,6 +424,57 @@ bool DestinationSafeToRemove(const fs::path& dir, const fs::path& projectDir,
     }
     return true;
 }
+
+// Sets a previous export aside and makes the replacement permanent only via
+// Commit(). If the export fails and this object dies before Commit(), the
+// previous export is restored in place and the half-written output is
+// discarded: a failed re-export can no longer destroy the last good build,
+// and it leaves nothing behind that a retry would refuse.
+class DestinationSwap {
+  public:
+    DestinationSwap() = default;
+    DestinationSwap(const DestinationSwap&) = delete;
+    DestinationSwap& operator=(const DestinationSwap&) = delete;
+
+    ~DestinationSwap() {
+        if (!committed_ && !backup_.empty()) {
+            std::error_code ec;
+            fs::remove_all(target_, ec);         // drop the failed attempt
+            fs::rename(backup_, target_, ec);    // put the old build back
+        }
+    }
+
+    bool Prepare(const fs::path& target, const fs::path& projectDir, std::string* why) {
+        if (!DestinationSafeToRemove(target, projectDir, why)) return false;
+        target_ = target;
+        std::error_code ec;
+        if (!fs::exists(target_, ec) || fs::is_empty(target_, ec)) return true;
+        std::random_device rd;
+        std::ostringstream name;
+        name << '.' << target_.filename().string() << ".banal-old-" << std::hex << rd();
+        backup_ = target_.parent_path() / name.str();
+        fs::rename(target_, backup_, ec);
+        if (ec) {
+            *why = "failed to set aside previous export: " + ec.message();
+            backup_.clear();
+            return false;
+        }
+        return true;
+    }
+
+    void Commit() {
+        committed_ = true;
+        if (!backup_.empty()) {
+            std::error_code ec;
+            fs::remove_all(backup_, ec);
+        }
+    }
+
+  private:
+    fs::path target_;
+    fs::path backup_;
+    bool committed_ = false;
+};
 
 } // namespace
 
@@ -443,12 +514,11 @@ ExportResult ExportMacOSBundle(const ExportOptions& options) {
     // directory this exporter did not create, then start from a clean bundle.
     std::error_code ec;
     std::string refuseReason;
-    if (!DestinationSafeToRemove(bundle, options.projectDir, &refuseReason)) {
+    DestinationSwap swap;
+    if (!swap.Prepare(bundle, options.projectDir, &refuseReason)) {
         result.message = refuseReason;
         return result;
     }
-    fs::remove_all(bundle, ec);
-    ec.clear();
     fs::create_directories(macosDir, ec);
     if (!ec) {
         fs::create_directories(assetsDir, ec);
@@ -568,6 +638,7 @@ ExportResult ExportMacOSBundle(const ExportOptions& options) {
         return result;
     }
 
+    swap.Commit();
     result.moltenvkPresent = moltenvkPresent;
     result.ok = true;
     result.message = "exported " + options.gameName + " .app (" + std::to_string(entries.size()) +
@@ -674,12 +745,11 @@ ExportResult ExportProject(const ExportOptions& options) {
     std::vector<CollectedFile> files;
     CollectFiles(projectDir, gameDir, files);
     std::string refuseReason;
-    if (!DestinationSafeToRemove(gameDir, projectDir, &refuseReason)) {
+    DestinationSwap swap;
+    if (!swap.Prepare(gameDir, projectDir, &refuseReason)) {
         result.message = refuseReason;
         return result;
     }
-    fs::remove_all(gameDir, ec);
-    ec.clear();
     fs::create_directories(assetsDir, ec);
     if (ec) {
         result.message = "failed to create output directory: " + gameDir.generic_string();
@@ -760,6 +830,7 @@ ExportResult ExportProject(const ExportOptions& options) {
         result.smokePassed = true;
     }
 
+    swap.Commit();
     result.ok = true;
     result.message = "exported " + options.gameName + " (" + std::to_string(entries.size()) +
                      " files) to " + result.outputPath;

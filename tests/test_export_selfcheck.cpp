@@ -248,3 +248,81 @@ BS_TEST_CASE(export_over_prior_export_still_succeeds) {
     BS_CHECK(fs::exists(root / "out" / "ExportGame" / "game.manifest.json"));
     fs::remove_all(root);
 }
+
+// A failed re-export must leave the previous good build exactly as it was,
+// and the retry that fixes the cause must succeed without any manual
+// cleanup. (External review round 3: a wrong --runtime path wiped the old
+// .app, and the wreckage then made the retry refuse to run.)
+BS_TEST_CASE(failed_reexport_preserves_previous_build) {
+    const fs::path root{BANAL_EXPORT_TEST_PROJECT_DIR};
+    const fs::path projectDir = root / "project";
+    MakeProject(projectDir);
+    const fs::path outDir = root / "out";
+    const fs::path runtime = root / "fake-runtime";
+    WriteFile(runtime, "#!/bin/sh\nexit 0\n");
+
+    ExportOptions options;
+    options.projectDir = projectDir.generic_string();
+    options.outputDir = outDir.generic_string();
+    options.gameName = "ExportGame";
+    options.platform = Platform::MacOS;
+    options.runtimePath = runtime.generic_string();
+
+    const ExportResult first = ExportProject(options);
+    BS_CHECK(first.ok);
+    const fs::path bundle = outDir / "ExportGame.app";
+    const fs::path manifest = bundle / "Contents" / "Resources" / "game.manifest.json";
+    BS_CHECK(fs::exists(manifest));
+    const std::string manifestText = ReadFile(manifest);
+
+    // Re-export with a broken runtime path: fails late, after the pak was
+    // already written into the destination.
+    options.runtimePath = (root / "does-not-exist").generic_string();
+    const ExportResult second = ExportProject(options);
+    BS_CHECK(!second.ok);
+    BS_CHECK(second.message.find("runtime executable not found") != std::string::npos);
+
+    // The old build survived untouched...
+    BS_CHECK(fs::exists(manifest));
+    BS_CHECK(ReadFile(manifest) == manifestText);
+    BS_CHECK(fs::exists(bundle / "Contents" / "MacOS" / "banalRuntime"));
+    // ...no backup directories were left behind...
+    int strays = 0;
+    for (auto& entry : fs::directory_iterator(outDir)) {
+        if (entry.path().filename().string().find(".banal-old-") != std::string::npos) ++strays;
+    }
+    BS_CHECK_EQ(strays, 0);
+
+    // ...and the retry that fixes the cause succeeds on its own.
+    options.runtimePath = runtime.generic_string();
+    const ExportResult third = ExportProject(options);
+    BS_CHECK(third.ok);
+    fs::remove_all(root);
+}
+
+// A destination folder whose game.manifest.json is NOT ours (a user's own
+// file that merely shares the name) is not prior export output: the export
+// must refuse and leave the folder alone. (External review round 3: such a
+// folder was detected as a prior export and wiped.)
+BS_TEST_CASE(foreign_manifest_folder_is_never_wiped) {
+    const fs::path root{BANAL_EXPORT_TEST_PROJECT_DIR};
+    const fs::path projectDir = root / "project";
+    MakeProject(projectDir);
+    const fs::path outDir = root / "out";
+    const fs::path dest = outDir / "ExportGame";
+    WriteFile(dest / "game.manifest.json", "{\"hello\":\"world\"}\n");
+    WriteFile(dest / "keep-me.txt", "precious user data");
+
+    ExportOptions options;
+    options.projectDir = projectDir.generic_string();
+    options.outputDir = outDir.generic_string();
+    options.gameName = "ExportGame";
+    options.runSmokeTest = false;
+
+    const ExportResult result = ExportProject(options);
+    BS_CHECK(!result.ok);
+    BS_CHECK(result.message.find("refusing") != std::string::npos);
+    BS_CHECK(ReadFile(dest / "game.manifest.json") == "{\"hello\":\"world\"}\n");
+    BS_CHECK(ReadFile(dest / "keep-me.txt") == "precious user data");
+    fs::remove_all(root);
+}
