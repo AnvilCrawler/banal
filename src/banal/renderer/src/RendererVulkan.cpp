@@ -902,7 +902,10 @@ VulkanDevice::VulkanDevice() {
     app.applicationVersion = VK_MAKE_VERSION(0, 1, 0);
     app.pEngineName = "banal";
     app.engineVersion = VK_MAKE_VERSION(0, 1, 0);
-    app.apiVersion = VK_API_VERSION_1_1;
+    // 1.3 so instance-level vkGetInstanceProcAddr resolves the core dynamic
+    // rendering entry points the ImGui Vulkan backend loads (VK_KHR
+    // dynamic_rendering is core in 1.3; all backends here support >= 1.3).
+    app.apiVersion = VK_API_VERSION_1_3;
 
     VkInstanceCreateInfo instanceInfo{};
     instanceInfo.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
