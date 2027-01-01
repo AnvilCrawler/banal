@@ -73,13 +73,21 @@ BS_TEST_CASE(EditorUndoCrashFix) {
         err = surface.Undo();
         BS_CHECK(err == banal::editor::CommandError::None);
     }
-    enemy = sc.GetEntities()[0];
-    BS_CHECK(sc.IsAlive(enemy));
-    const auto* tf = sc.GetComponent<banal::ecs::Transform>(enemy);
-    BS_CHECK(tf != nullptr);
-    BS_CHECK_EQ(tf->position.x, 0.0f);
-    BS_CHECK_EQ(tf->position.y, 0.0f);
-    BS_CHECK_EQ(tf->position.z, 0.0f);
+    // Undoing the create must destroy the entity that undoing the destroy
+    // revived -- even though the revival gave it a new handle. A survivor
+    // here is the leftover-entity bug.
+    BS_CHECK_EQ(sc.GetEntities().size(), 0u);
+    // Full redo replays in chronological order (create, edit, destroy) and
+    // every recorded handle must be current: back to an empty scene.
+    for (int i=0; i<3; ++i) {
+        err = surface.Redo();
+        BS_CHECK(err == banal::editor::CommandError::None);
+        if (i == 0) {
+            // Just the create replayed: exactly the new entity exists.
+            BS_CHECK_EQ(sc.GetEntities().size(), 1u);
+        }
+    }
+    BS_CHECK_EQ(sc.GetEntities().size(), 0u);
 }
 
 BS_TEST_CASE(NonFiniteWordsAsEntityNamesSurviveSaveLoad) {

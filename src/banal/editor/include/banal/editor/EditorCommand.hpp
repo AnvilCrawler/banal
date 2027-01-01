@@ -67,9 +67,38 @@ public:
     CommandError Error() const { return m_error; }
     bool Succeeded() const { return m_error == CommandError::None; }
 
+    // --- Entity identity remap ------------------------------------------------
+    // Undoing a destroy (or redoing a create) revives the entity under a NEW
+    // handle. Every other command that recorded the old handle would silently
+    // operate on a dead one — worst of all, undoing the original create then
+    // misses the revived entity and leaves it in the scene. The command that
+    // performs the revival records the (from, to) pair via
+    // RecordIdentityRemap(); EditorHistory drains it and calls RemapEntity on
+    // every command on both stacks so all recorded handles stay current.
+    virtual void RemapEntity(ecs::Entity from, ecs::Entity to) { (void)from; (void)to; }
+    virtual bool TakeIdentityRemap(ecs::Entity* outFrom, ecs::Entity* outTo) {
+        if (!m_hasIdentityRemap) {
+            return false;
+        }
+        *outFrom = m_identityRemapFrom;
+        *outTo = m_identityRemapTo;
+        m_hasIdentityRemap = false;
+        return true;
+    }
+
 protected:
     void SetError(CommandError error) { m_error = error; }
+    void RecordIdentityRemap(ecs::Entity from, ecs::Entity to) {
+        m_identityRemapFrom = from;
+        m_identityRemapTo = to;
+        m_hasIdentityRemap = true;
+    }
     CommandError m_error = CommandError::None;
+
+private:
+    ecs::Entity m_identityRemapFrom;
+    ecs::Entity m_identityRemapTo;
+    bool m_hasIdentityRemap = false;
 };
 
 // ===========================================================================
@@ -122,6 +151,22 @@ public:
     std::size_t CommandCount() const { return m_commands.size(); }
     std::size_t ExecutedCommandCount() const { return m_executed; }
 
+    // A composite forwards handle remaps to its children, and reports any
+    // pending child remap (one per call; the history drains them in a loop).
+    void RemapEntity(ecs::Entity from, ecs::Entity to) override {
+        for (const std::unique_ptr<EditorCommand>& command : m_commands) {
+            command->RemapEntity(from, to);
+        }
+    }
+    bool TakeIdentityRemap(ecs::Entity* outFrom, ecs::Entity* outTo) override {
+        for (const std::unique_ptr<EditorCommand>& command : m_commands) {
+            if (command->TakeIdentityRemap(outFrom, outTo)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
 private:
     CommandError FailWithRollback(CommandError originalError) {
         CommandError rollbackError = CommandError::None;
@@ -160,10 +205,16 @@ public:
             SetError(CommandError::InvalidParameter);
             return m_error;
         }
+        const ecs::Entity previous = m_entity;
         m_entity = m_scene.CreateEntity(m_name);
         if (!m_entity.IsValid()) {
             SetError(CommandError::Unknown);
             return m_error;
+        }
+        // On redo this recreates the entity under a fresh handle; every command
+        // that recorded the old handle must learn the new one.
+        if (previous.IsValid() && !(m_entity == previous)) {
+            RecordIdentityRemap(previous, m_entity);
         }
         return m_error;
     }
@@ -174,8 +225,15 @@ public:
             return m_error;
         }
         m_scene.DestroyEntityImmediate(m_entity);
-        m_entity = ecs::Entity();
+        // m_entity keeps the (now dead) handle on purpose: a later redo
+        // announces the replacement handle through RecordIdentityRemap.
         return m_error;
+    }
+
+    void RemapEntity(ecs::Entity from, ecs::Entity to) override {
+        if (m_entity == from) {
+            m_entity = to;
+        }
     }
 
 private:
@@ -213,13 +271,29 @@ public:
             SetError(CommandError::Unknown);
             return m_error;
         }
+        const ecs::Entity previous = m_entity;
         ecs::Entity recreated = ecs::SceneSerializer::ApplyNode(m_scene, m_node, m_parent, nullptr);
         if (!recreated.IsValid()) {
             SetError(CommandError::Unknown);
             return m_error;
         }
         m_entity = recreated;
+        // The revived entity carries a new handle; everyone still holding the
+        // destroyed one (the original create command, field edits, ...) has to
+        // be redirected or undo/redo silently operates on dead handles.
+        if (previous.IsValid() && !(recreated == previous)) {
+            RecordIdentityRemap(previous, recreated);
+        }
         return m_error;
+    }
+
+    void RemapEntity(ecs::Entity from, ecs::Entity to) override {
+        if (m_entity == from) {
+            m_entity = to;
+        }
+        if (m_parent == from) {
+            m_parent = to;
+        }
     }
 
 private:
@@ -264,6 +338,12 @@ public:
         return m_error;
     }
 
+    void RemapEntity(ecs::Entity from, ecs::Entity to) override {
+        if (m_entity == from) {
+            m_entity = to;
+        }
+    }
+
 private:
     ecs::Scene& m_scene;
     ecs::Entity m_entity;
@@ -301,6 +381,12 @@ public:
     CommandError Undo() override {
         m_scene.RemoveComponentByName(m_entity, m_componentName);
         return m_error;
+    }
+
+    void RemapEntity(ecs::Entity from, ecs::Entity to) override {
+        if (m_entity == from) {
+            m_entity = to;
+        }
     }
 
 private:
@@ -348,6 +434,12 @@ public:
             return m_error;
         }
         return m_error;
+    }
+
+    void RemapEntity(ecs::Entity from, ecs::Entity to) override {
+        if (m_entity == from) {
+            m_entity = to;
+        }
     }
 
 private:
@@ -403,6 +495,12 @@ public:
         return m_error;
     }
 
+    void RemapEntity(ecs::Entity from, ecs::Entity to) override {
+        if (m_entity == from) {
+            m_entity = to;
+        }
+    }
+
 private:
     ecs::Scene& m_scene;
     ecs::Entity m_entity;
@@ -446,6 +544,18 @@ public:
         return m_error;
     }
 
+    void RemapEntity(ecs::Entity from, ecs::Entity to) override {
+        if (m_child == from) {
+            m_child = to;
+        }
+        if (m_newParent == from) {
+            m_newParent = to;
+        }
+        if (m_oldParent == from) {
+            m_oldParent = to;
+        }
+    }
+
 private:
     ecs::Scene& m_scene;
     ecs::Entity m_child;
@@ -476,6 +586,12 @@ public:
         return m_error;
     }
 
+    void RemapEntity(ecs::Entity from, ecs::Entity to) override {
+        if (m_entity == from) {
+            m_entity = to;
+        }
+    }
+
 private:
     EditorSelection& m_selection;
     ecs::Entity m_entity;
@@ -498,6 +614,12 @@ public:
     CommandError Undo() override {
         m_selection.Select(m_entity);
         return m_error;
+    }
+
+    void RemapEntity(ecs::Entity from, ecs::Entity to) override {
+        if (m_entity == from) {
+            m_entity = to;
+        }
     }
 
 private:

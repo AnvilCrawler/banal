@@ -68,6 +68,7 @@ public:
             m_undo.pop_back();
             m_redo.push_back(std::move(command));
             Trim(m_redo);
+            ApplyIdentityRemaps(m_redo.back().get());
         } else {
             // Restore the command: dropping it would leave a null slot in the
             // stack and the next Undo would dereference it.
@@ -87,6 +88,7 @@ public:
             m_redo.pop_back();
             m_undo.push_back(std::move(command));
             Trim(m_undo);
+            ApplyIdentityRemaps(m_undo.back().get());
         } else {
             m_redo.push_back(std::move(command));
         }
@@ -99,6 +101,24 @@ public:
     }
 
 private:
+    // After a successful Undo/Redo, drain any entity-identity remaps the run
+    // command recorded (reviving an entity gives it a new handle) and rewrite
+    // the recorded handles on every command in both stacks. Without this,
+    // commands — above all the original create — would operate on a dead
+    // handle and undo could leave the revived entity in the scene forever.
+    void ApplyIdentityRemaps(EditorCommand* command) {
+        ecs::Entity from;
+        ecs::Entity to;
+        while (command->TakeIdentityRemap(&from, &to)) {
+            for (std::unique_ptr<EditorCommand>& other : m_undo) {
+                other->RemapEntity(from, to);
+            }
+            for (std::unique_ptr<EditorCommand>& other : m_redo) {
+                other->RemapEntity(from, to);
+            }
+        }
+    }
+
     void Record(std::unique_ptr<EditorCommand> command) {
         m_redo.clear();
         m_undo.push_back(std::move(command));
