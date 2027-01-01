@@ -39,6 +39,11 @@ public:
     // constants per draw; the null backend shades CPU-side with it directly.
     virtual void SetMaterialDescriptor(const MaterialDescriptor& material) = 0;
 
+    // Pass boundary: the renderer calls this after the last draw of a pass so a
+    // backend with real render passes can close it (vkCmdEndRenderPass) before
+    // the next pass's attachments are bound. No-op for pass-less backends.
+    virtual void EndPass() {}
+
     virtual void Draw(u32 vertexCount, u32 instanceCount = 1) = 0;
     virtual void DrawIndexed(u32 indexCount, u32 instanceCount = 1) = 0;
     virtual void Dispatch(u32 groupX, u32 groupY = 1, u32 groupZ = 1) = 0;
