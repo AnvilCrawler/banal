@@ -497,6 +497,23 @@ BS_TEST_CASE(SystemUpdateRunsTransformPropagationAndDefersDestroy) {
 // scene file
 // ---------------------------------------------------------------------------
 
+// Regression: renaming a scene must survive save + reload. The save format
+// persists the scene name through SceneSettings.name, so SetName has to keep
+// both in sync or the reloaded scene reverts to the old name.
+BS_TEST_CASE(SceneRenameSurvivesSaveLoad) {
+    Scene scene("OldName");
+    scene.SetName("NewName");
+    const std::string saved = SceneSerializer::SaveToString(scene);
+    std::string error;
+    Ref<Scene> loaded = SceneSerializer::LoadFromString(saved, &error);
+    BS_CHECK(loaded != nullptr);
+    if (loaded == nullptr) {
+        std::printf("    load error: %s\n", error.c_str());
+        return;
+    }
+    BS_CHECK_EQ(loaded->GetName(), std::string("NewName"));
+}
+
 // Regression: writing one field of a component (e.g. only x of a position)
 // must preserve the untouched fields. The reflected-type path used to
 // deserialize into a fresh temporary and assign the whole struct, zeroing

@@ -113,7 +113,10 @@ public:
 
     // --- identity -----------------------------------------------------------
     const std::string& GetName() const { return m_name; }
-    void SetName(const std::string& name) { m_name = name; }
+    // Keep the settings block in sync: the save serializer persists the scene
+    // name through SceneSettings.name, so a rename that only updates m_name
+    // is lost on save + reload.
+    void SetName(const std::string& name) { m_name = name; m_settings.name = name; }
     SceneSettings& GetSettings() { return m_settings; }
     const SceneSettings& GetSettings() const { return m_settings; }
 
