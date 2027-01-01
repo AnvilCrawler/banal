@@ -137,6 +137,7 @@ CommandError EditorCommandSurface::SetParent(ecs::Entity child, ecs::Entity pare
 CommandError EditorCommandSurface::Undo() {
     CommandError error = m_history.Undo();
     if (error == CommandError::None) {
+        m_scene->FlushDeferred();
         RefreshPanels();
     }
     return error;
@@ -145,6 +146,7 @@ CommandError EditorCommandSurface::Undo() {
 CommandError EditorCommandSurface::Redo() {
     CommandError error = m_history.Redo();
     if (error == CommandError::None) {
+        m_scene->FlushDeferred();
         RefreshPanels();
     }
     return error;
