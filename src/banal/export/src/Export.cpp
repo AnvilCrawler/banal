@@ -247,7 +247,7 @@ void WriteRunScripts(const fs::path& gameDir, const std::string& gameName) {
 
     const std::string bat =
         "@echo off\r\n"
-        "\"%~dp0banalRuntime\" --pak \"%~dp0Assets\\\" + gameName + \".bpak\" %*\r\n";
+        "\"%~dp0banalRuntime\" --pak \"%~dp0Assets\\" + gameName + ".bpak\" %*\r\n";
     WriteTextFile(gameDir / "run.bat", bat);
 }
 
@@ -611,13 +611,24 @@ ExportResult ExportProject(const ExportOptions& options) {
     }
 
     std::error_code ec;
-    // Collect exportable files before deleting any output.
+    // Collect exportable files BEFORE deleting any output, so a failed export
+    // never destroys prior output. Also refuse a destination whose gameDir is
+    // the project directory itself or an ancestor of it: remove_all(gameDir)
+    // would then delete the project. (A gameDir strictly inside projectDir is
+    // fine — only that subdirectory is replaced.)
     std::vector<CollectedFile> files;
     CollectFiles(projectDir, gameDir, files);
-    // Ensure the export destination does not overlap the project.
-    const auto projectCanon = fs::weakly_canonical(projectDir, ec);
-    const auto gameCanon = fs::weakly_canonical(gameDir, ec);
-    if (projectCanon == gameCanon || fs::exists(projectCanon, ec) && fs::equivalent(projectCanon, gameCanon, ec) || fs::exists(gameCanon, ec) && fs::equivalent(projectCanon, gameCanon, ec)) {
+    const fs::path projectCanon = fs::weakly_canonical(projectDir);
+    const fs::path gameCanon = fs::weakly_canonical(gameDir);
+    auto underOrEqual = [](const fs::path& path, const fs::path& ancestor) {
+        auto p = path.begin();
+        auto a = ancestor.begin();
+        for (; p != path.end() && a != ancestor.end(); ++p, ++a) {
+            if (*p != *a) return false;
+        }
+        return a == ancestor.end();
+    };
+    if (underOrEqual(projectCanon, gameCanon)) {
         result.message = "export destination overlaps project directory; aborting";
         return result;
     }

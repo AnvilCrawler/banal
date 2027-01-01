@@ -167,6 +167,7 @@ add_test(NAME rpc COMMAND banal_rpc_tests)
 add_executable(banal_export_tests
     test_main.cpp
     test_export.cpp
+    test_export_selfcheck.cpp
 )
 target_include_directories(banal_export_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(banal_export_tests PRIVATE banalcore banalecs banalasset banal_export)
