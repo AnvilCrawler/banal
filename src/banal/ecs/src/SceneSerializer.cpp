@@ -230,6 +230,7 @@ std::string SceneSerializer::SaveToString(const Scene& scene) {
     document.set("format", Json(std::string(kFormat)));
     document.set("version", Json(static_cast<i64>(kCurrentVersion)));
     document.set("settings", SerializeSettings(scene.GetSettings()));
+    document.set("name", Json(scene.GetName()));
 
     // Roots in canonical order, children in insertion order: the file order is
     // the order entities are created in on load, hence the update order.
@@ -291,7 +292,9 @@ Ref<Scene> SceneSerializer::LoadFromString(const std::string& text, std::string*
     }
 
     DeserializeSettings(*scene, document["settings"]);
-    if (scene->GetSettings().name.empty()) {
+    if (document.contains("name")) {
+        scene->SetName(document["name"].asString());
+    } else if (scene->GetSettings().name.empty()) {
         scene->SetName("Scene");
     } else {
         scene->SetName(scene->GetSettings().name);
