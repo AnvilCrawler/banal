@@ -1,0 +1,69 @@
+name: macOS Runtime CI
+
+# M15: real Apple-runtime verification — the macOS .app bundle produced by
+# banalExport is launched on an arm64 macOS runner (null backend, headless
+# 3-frame smoke) rather than only layout-checked on Linux.
+
+on:
+  push:
+    branches:
+      - main
+      - "feat/**"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos-build-test-export:
+    name: Build, test, export, and run (.app) on macOS
+    runs-on: macos-14
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: brew install cmake ninja
+
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DBS_RENDERER_VULKAN=OFF
+
+      - name: Build
+        run: cmake --build build -j "$(sysctl -n hw.ncpu)"
+
+      - name: Run all tests
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Verify runtime does not link editor code
+        run: |
+          nm build/bin/banalRuntime | tee /tmp/banal-runtime.symbols
+          if grep -Eiq '[^A-Za-z]editor[^A-Za-z]|banal::editor' /tmp/banal-runtime.symbols; then
+            echo "banalRuntime references editor symbols"
+            exit 1
+          fi
+
+      - name: Export macOS .app bundle
+        run: |
+          mkdir -p ci-project/Assets
+          printf 'hello-macos-ci\n' > ci-project/Assets/data.txt
+          printf '{"format":"banal.scene","version":1,"name":"Main","settings":{},"entities":[]}' \
+            > ci-project/Main.banalscene
+          ./build/bin/banalExport \
+            --project ci-project \
+            --out dist \
+            --game MacGame \
+            --macos
+          test -f dist/MacGame.app/Contents/Info.plist
+          test -f dist/MacGame.app/Contents/PkgInfo
+          test -x dist/MacGame.app/Contents/MacOS/banalRuntime
+          test -f dist/MacGame.app/Contents/Resources/Assets/MacGame.bpak
+          test -f dist/MacGame.app/Contents/Resources/game.manifest.json
+
+      - name: Run the packaged runtime headless (Apple runtime smoke)
+        run: |
+          ./dist/MacGame.app/Contents/MacOS/banalRuntime \
+            --pak ./dist/MacGame.app/Contents/Resources/Assets/MacGame.bpak
