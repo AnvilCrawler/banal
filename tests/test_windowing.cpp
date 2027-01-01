@@ -49,7 +49,9 @@ TEST_CASE("headless swapchain renders, presents and reads back") {
     std::vector<u8> rgba;
     std::string error;
     const bool ok = RunHeadlessSwapchainSmoke(*device, 64, 64, &rgba, &error);
-    INFO("swapchain smoke: " << error);
+    INFO("swapchain smoke: " << error
+         << " first px=" << (rgba.size() >= 8 ? std::to_string(rgba[0]) + "," + std::to_string(rgba[1]) + ","
+                                               + std::to_string(rgba[2]) + "," + std::to_string(rgba[3]) : "n/a"));
     REQUIRE(ok);
     REQUIRE(rgba.size() == 64u * 64u * 4u);
 

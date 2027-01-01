@@ -1302,7 +1302,10 @@ bool VulkanDevice::HeadlessSwapchainSmoke(u32 width, u32 height, std::vector<u8>
     sci.imageColorSpace = chosen.colorSpace;
     sci.imageExtent = extent;
     sci.imageArrayLayers = 1;
-    sci.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    // TRANSFER_DST is required for vkCmdClearColorImage on the swapchain
+    // images; without it llvmpipe drops the clear and readback is garbage.
+    sci.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                     VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     sci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
     sci.preTransform = caps.currentTransform;
     sci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
@@ -1345,7 +1348,7 @@ bool VulkanDevice::HeadlessSwapchainSmoke(u32 width, u32 height, std::vector<u8>
     VkBufferCreateInfo bci{};
     bci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
     bci.size = bufferSize;
-    bci.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    bci.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
     bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     CheckVk("vkCreateBuffer", vkCreateBuffer(m_device, &bci, nullptr, &readbackBuffer));
     VkMemoryRequirements memReq{};
@@ -1366,6 +1369,14 @@ bool VulkanDevice::HeadlessSwapchainSmoke(u32 width, u32 height, std::vector<u8>
     VkCommandBufferBeginInfo cbb{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, nullptr,
                                  VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, nullptr};
     CheckVk("vkBeginCommandBuffer", vkBeginCommandBuffer(cmd, &cbb));
+    const VkImageSubresourceRange colorRange{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+
+    // One command buffer, one submit: UNDEFINED -> TRANSFER_DST_OPTIMAL,
+    // clear, -> TRANSFER_SRC_OPTIMAL, copy back to the host buffer, then
+    // (acquire path) -> PRESENT_SRC_KHR. The readback MUST be recorded
+    // before the present transition: llvmpipe returns undefined contents
+    // when a presented swapchain image is copied after vkQueuePresentKHR,
+    // and its readback path also crashes on a PRESENT_SRC image.
     VkImageMemoryBarrier toDst{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
     toDst.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
     toDst.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -1373,19 +1384,34 @@ bool VulkanDevice::HeadlessSwapchainSmoke(u32 width, u32 height, std::vector<u8>
     toDst.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     toDst.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     toDst.image = images[index];
-    toDst.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    toDst.subresourceRange = colorRange;
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
                          0, nullptr, 0, nullptr, 1, &toDst);
     const float clearColor[4] = {0.25f, 0.5f, 0.75f, 1.0f};
-    const VkImageSubresourceRange colorRange{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
     vkCmdClearColorImage(cmd, images[index], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                          reinterpret_cast<const VkClearColorValue*>(clearColor), 1, &colorRange);
+    VkImageMemoryBarrier toSrc{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+    toSrc.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    toSrc.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    toSrc.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    toSrc.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    toSrc.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    toSrc.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    toSrc.image = images[index];
+    toSrc.subresourceRange = colorRange;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
+                         0, nullptr, 0, nullptr, 1, &toSrc);
+    VkBufferImageCopy copyRegion{};
+    copyRegion.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    copyRegion.imageExtent = {extent.width, extent.height, 1};
+    vkCmdCopyImageToBuffer(cmd, images[index], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                           readbackBuffer, 1, &copyRegion);
     if (acquired) {
         // Demonstrate the full acquire->clear->present round-trip on one image.
         VkImageMemoryBarrier toPresent{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
-        toPresent.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        toPresent.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
         toPresent.dstAccessMask = 0;  // the presentation engine reads implicitly
-        toPresent.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        toPresent.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
         toPresent.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
         toPresent.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         toPresent.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
@@ -1393,30 +1419,28 @@ bool VulkanDevice::HeadlessSwapchainSmoke(u32 width, u32 height, std::vector<u8>
         toPresent.subresourceRange = colorRange;
         vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
                              0, 0, nullptr, 0, nullptr, 1, &toPresent);
-    } else {
-        VkImageMemoryBarrier toSrc{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
-        toSrc.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-        toSrc.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-        toSrc.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-        toSrc.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-        toSrc.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        toSrc.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        toSrc.image = images[index];
-        toSrc.subresourceRange = colorRange;
-        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
-                             0, nullptr, 0, nullptr, 1, &toSrc);
     }
     CheckVk("vkEndCommandBuffer", vkEndCommandBuffer(cmd));
 
     VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
     submit.commandBufferCount = 1;
     submit.pCommandBuffers = &cmd;
+    const VkPipelineStageFlags waitStageMask = VK_PIPELINE_STAGE_TRANSFER_BIT;
     if (acquired) {
         submit.waitSemaphoreCount = 1;
         submit.pWaitSemaphores = &acquireSemaphore;
+        // pWaitDstStageMask must have one entry per wait semaphore; a null
+        // pointer segfaults llvmpipe inside vkQueueSubmit.
+        submit.pWaitDstStageMask = &waitStageMask;
     }
     CheckVk("vkQueueSubmit", vkQueueSubmit(m_queue, 1, &submit, fence));
     CheckVk("vkWaitForFences", vkWaitForFences(m_device, 1, &fence, VK_TRUE, UINT64_MAX));
+
+    void* mapped = nullptr;
+    CheckVk("vkMapMemory", vkMapMemory(m_device, readbackMemory, 0, bufferSize, 0, &mapped));
+    outRgba->assign(static_cast<const u8*>(mapped),
+                    static_cast<const u8*>(mapped) + bufferSize);
+    vkUnmapMemory(m_device, readbackMemory);
 
     if (acquired) {
         const u32 presentIndex = index;
@@ -1428,40 +1452,6 @@ bool VulkanDevice::HeadlessSwapchainSmoke(u32 width, u32 height, std::vector<u8>
         if (pr != VK_SUCCESS) return fail("vkQueuePresentKHR failed: " + std::to_string(static_cast<int>(pr)));
         presented = true;
     }
-
-    // Readback command buffer: image -> host buffer.
-    VkCommandBuffer readbackCmd = VK_NULL_HANDLE;
-    CheckVk("vkAllocateCommandBuffers", vkAllocateCommandBuffers(m_device, &cbai, &readbackCmd));
-    CheckVk("vkBeginCommandBuffer", vkBeginCommandBuffer(readbackCmd, &cbb));
-    VkImageMemoryBarrier toReadback{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
-    toReadback.srcAccessMask = acquired ? 0u : VK_ACCESS_TRANSFER_WRITE_BIT;
-    toReadback.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-    toReadback.oldLayout = acquired ? VK_IMAGE_LAYOUT_PRESENT_SRC_KHR : VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    toReadback.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-    toReadback.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    toReadback.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    toReadback.image = images[index];
-    toReadback.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    vkCmdPipelineBarrier(readbackCmd,
-                         acquired ? VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT : VK_PIPELINE_STAGE_TRANSFER_BIT,
-                         VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &toReadback);
-    VkBufferImageCopy copyRegion{};
-    copyRegion.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    copyRegion.imageExtent = {extent.width, extent.height, 1};
-    vkCmdCopyImageToBuffer(readbackCmd, images[index], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                           readbackBuffer, 1, &copyRegion);
-    CheckVk("vkEndCommandBuffer", vkEndCommandBuffer(readbackCmd));
-    VkSubmitInfo submit2{VK_STRUCTURE_TYPE_SUBMIT_INFO};
-    submit2.commandBufferCount = 1;
-    submit2.pCommandBuffers = &readbackCmd;
-    CheckVk("vkQueueSubmit", vkQueueSubmit(m_queue, 1, &submit2, VK_NULL_HANDLE));
-    CheckVk("queue idle", vkQueueWaitIdle(m_queue));
-
-    void* mapped = nullptr;
-    CheckVk("vkMapMemory", vkMapMemory(m_device, readbackMemory, 0, bufferSize, 0, &mapped));
-    outRgba->assign(static_cast<const u8*>(mapped),
-                    static_cast<const u8*>(mapped) + bufferSize);
-    vkUnmapMemory(m_device, readbackMemory);
     return true;
 }
 #endif // BS_RENDERER_WINDOWING
