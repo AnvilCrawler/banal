@@ -523,4 +523,114 @@ BS_TEST_CASE(VulkanShaderPipelineTriangleGolden) {
         BS_CHECK(MaxByteDifference(fb.data(), golden.data(), fb.size()) <= 8u);
     }
 }
+
+// Regression: indexed draws must respect buffer extents. The rasterizer used
+// to treat Draw(vertexCount)/DrawIndexed(indexCount) as primitive counts
+// (reading 3x past the vertex buffer) and never bounds-checked index values.
+// Under ASan these tests trip the sanitizer on the old code; on fixed code
+// they are ordinary behavioural checks.
+BS_TEST_CASE(IndexedDrawRespectsBufferBounds) {
+    auto dev = CreateNullDevice();
+    auto [res, rtv] = MakeRenderTarget(dev, 2, 2, Format::RGBA8_UNORM,
+                                       {0.0f, 0.0f, 0.0f, 1.0f});
+
+    Mesh mesh;
+    mesh.name = "fullscreen";
+    mesh.vertices = {{{-1, -1, 0}, {0, 0, 1}, {0, 0}},
+                     {{3, -1, 0}, {0, 0, 1}, {1, 0}},
+                     {{-1, 3, 0}, {0, 0, 1}, {0, 1}}};
+    // Deliberately truncated: 4 indices but indexCount claims 4 triangles.
+    mesh.indices = {0, 1, 2, 0};
+    mesh.indexFormat = IndexFormat::U32;
+    mesh.vertexBuffer = dev->CreateBuffer(mesh.vertices.data(),
+                                          mesh.vertices.size() * sizeof(Vertex));
+    mesh.indexBuffer = dev->CreateBuffer(mesh.indices.data(),
+                                         mesh.indices.size() * sizeof(u32));
+    PipelineDesc pd;
+    pd.renderTargetFormat = Format::RGBA8_UNORM;
+    mesh.pipeline = dev->CreateGraphicsPipeline(pd);
+    BS_CHECK(mesh.vertexBuffer && mesh.indexBuffer && mesh.pipeline);
+
+    Material mat;
+    mat.albedo = {1.0f, 0.0f, 0.0f, 1.0f};
+
+    DrawCommand d;
+    d.mesh = &mesh;
+    d.material = &mat;
+    d.indexed = true;
+    d.indexCount = 12;  // claims 4 triangles; only the first is fully backed
+
+    Pass pass;
+    pass.name = "idx";
+    pass.clearColor = {0.0f, 0.0f, 0.0f, 1.0f};
+    pass.renderTargets.push_back(rtv.get());
+    pass.AddDraw(d);
+    PassList list;
+    list.Add(pass);
+
+    RendererConfig cfg;
+    cfg.width = 2;
+    cfg.height = 2;
+    Renderer renderer(dev, cfg);
+    renderer.Render(list);
+
+    const auto& fb = renderer.GetFramebuffer();
+    // The one valid triangle covers the whole target: red pixels everywhere.
+    bool allRed = fb.size() == 16;
+    for (std::size_t p = 0; p + 3 < fb.size(); p += 4) {
+        if (fb[p] < 150 || fb[p + 1] > 60 || fb[p + 2] > 60 || fb[p + 3] != 255)
+            allRed = false;
+    }
+    BS_CHECK(allRed);
+}
+
+BS_TEST_CASE(IndexedDrawSkipsOutOfRangeIndices) {
+    auto dev = CreateNullDevice();
+    auto [res, rtv] = MakeRenderTarget(dev, 2, 2, Format::RGBA8_UNORM,
+                                       {0.0f, 0.0f, 0.0f, 1.0f});
+
+    Mesh mesh;
+    mesh.vertices = {{{-1, -1, 0}, {0, 0, 1}, {0, 0}},
+                     {{3, -1, 0}, {0, 0, 1}, {1, 0}},
+                     {{-1, 3, 0}, {0, 0, 1}, {0, 1}}};
+    mesh.indices = {0, 1, 99};  // 99 is past the vertex buffer
+    mesh.indexFormat = IndexFormat::U32;
+    mesh.vertexBuffer = dev->CreateBuffer(mesh.vertices.data(),
+                                          mesh.vertices.size() * sizeof(Vertex));
+    mesh.indexBuffer = dev->CreateBuffer(mesh.indices.data(),
+                                         mesh.indices.size() * sizeof(u32));
+    PipelineDesc pd;
+    pd.renderTargetFormat = Format::RGBA8_UNORM;
+    mesh.pipeline = dev->CreateGraphicsPipeline(pd);
+
+    Material mat;
+    mat.albedo = {1.0f, 0.0f, 0.0f, 1.0f};
+
+    DrawCommand d;
+    d.mesh = &mesh;
+    d.material = &mat;
+    d.indexed = true;
+    d.indexCount = 3;
+
+    Pass pass;
+    pass.name = "oob";
+    pass.clearColor = {0.0f, 0.0f, 0.0f, 1.0f};
+    pass.renderTargets.push_back(rtv.get());
+    pass.AddDraw(d);
+    PassList list;
+    list.Add(pass);
+
+    RendererConfig cfg;
+    cfg.width = 2;
+    cfg.height = 2;
+    Renderer renderer(dev, cfg);
+    renderer.Render(list);
+
+    // Out-of-range triangle skipped -> target stays cleared (black).
+    const auto& fb = renderer.GetFramebuffer();
+    bool allBlack = !fb.empty();
+    for (std::size_t p = 0; p < fb.size(); ++p)
+        if (fb[p] != 0) allBlack = false;
+    BS_CHECK(allBlack);
+}
 #endif
