@@ -2,6 +2,8 @@
 // memory, clock and the app/layer loop.
 #include <banal/core/Core.hpp>
 #include "test_harness.hpp"
+#include <cmath>
+#include <limits>
 
 using namespace banal;
 
@@ -38,6 +40,27 @@ BS_TEST_CASE(JsonMalformedThrows) {
         threw = true;
     }
     BS_CHECK(threw);
+}
+
+// Regression: non-finite floats must survive dump -> parse (they used to be
+// written as bare inf/NaN tokens, which is not valid JSON), and object keys
+// must be escaped like string values (raw quotes/backslashes in a key
+// produced unparseable output).
+BS_TEST_CASE(JsonNonFiniteAndEscapedKeysRoundTrip) {
+    const f64 inf = std::numeric_limits<f64>::infinity();
+    Json j;
+    j.set("inf", Json(inf));
+    j.set("negInf", Json(-inf));
+    j.set("nan", Json(std::numeric_limits<f64>::quiet_NaN()));
+    j.set("quote\"key", Json(std::string("value with \"quotes\" and \\ backslash")));
+    const std::string dumped = j.dump();
+    Json back = Json::parse(dumped); // must not throw
+    BS_CHECK(std::isinf(back["inf"].asFloat()));
+    BS_CHECK(back["inf"].asFloat() > 0.0);
+    BS_CHECK(std::isinf(back["negInf"].asFloat()));
+    BS_CHECK(back["negInf"].asFloat() < 0.0);
+    BS_CHECK(std::isnan(back["nan"].asFloat()));
+    BS_CHECK(back["quote\"key"].asString() == "value with \"quotes\" and \\ backslash");
 }
 
 BS_TEST_CASE(ReflectionRegistryPopulated) {

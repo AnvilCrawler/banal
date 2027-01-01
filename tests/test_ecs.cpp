@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -534,6 +535,45 @@ BS_TEST_CASE(PartialComponentFieldWritePreservesSiblings) {
     BS_CHECK(scene.SetComponentField(entity, "Transform", "position",
                                      Json(std::map<std::string, Json>{{"x", Json(5.0)}})));
     BS_CHECK(tf->position.x == 5.0f);
+    BS_CHECK(tf->position.y == 2.0f);
+    BS_CHECK(tf->position.z == 3.0f);
+}
+
+// Regression: a scene holding a non-finite float and a name with quotes and
+// backslashes must survive save -> load. Non-finite values are serialized as
+// quoted string tokens ("inf"/"-inf"/"nan") and restored on parse; strings
+// and keys are JSON-escaped on dump.
+BS_TEST_CASE(SceneRoundTripsNonFiniteAndQuotedNames) {
+    Scene scene;
+    const Entity entity = scene.CreateEntity("Weird \"Name\" \\ Backslash");
+    scene.AddComponent<Transform>(entity);
+    const f64 inf = std::numeric_limits<f64>::infinity();
+    BS_CHECK(scene.SetComponentField(entity, "Transform", "position",
+                                     Json(std::map<std::string, Json>{{"x", Json(inf)}, {"y", Json(2.0)}, {"z", Json(3.0)}})));
+
+    const std::string saved = SceneSerializer::SaveToString(scene);
+    std::string error;
+    Ref<Scene> loaded = SceneSerializer::LoadFromString(saved, &error);
+    BS_CHECK(loaded != nullptr);
+    if (loaded == nullptr) {
+        std::printf("    load error: %s\n", error.c_str());
+        return;
+    }
+    Entity loadedEntity;
+    for (const Entity candidate : loaded->GetEntities()) {
+        if (loaded->GetComponentField(candidate, "Name", "value").asString() ==
+            std::string("Weird \"Name\" \\ Backslash")) {
+            loadedEntity = candidate;
+        }
+    }
+    BS_CHECK(loadedEntity.IsValid());
+    const auto* tf = loaded->GetComponent<Transform>(loadedEntity);
+    BS_CHECK(tf != nullptr);
+    if (tf == nullptr) {
+        return;
+    }
+    BS_CHECK(std::isinf(tf->position.x));
+    BS_CHECK(tf->position.x > 0.0f);
     BS_CHECK(tf->position.y == 2.0f);
     BS_CHECK(tf->position.z == 3.0f);
 }
