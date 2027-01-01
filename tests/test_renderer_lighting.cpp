@@ -13,6 +13,8 @@
 #include <banal/renderer/ShaderCompiler.hpp>
 #include <test_harness.hpp>
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -78,6 +80,7 @@ u32 MaxByteDifference(const std::vector<u8>& a, const std::vector<u8>& b) {
 
 // Full-target triangle (NDC +-2 covers the whole target), normals +Z, red
 // albedo — same geometry family as the golden triangle in test_renderer.cpp.
+// Used by the structural null-backend cases; the golden renders real 3D.
 Mesh MakeTriangleMesh(IDevice* dev) {
     Mesh mesh;
     mesh.name = "triangle";
@@ -91,19 +94,77 @@ Mesh MakeTriangleMesh(IDevice* dev) {
     return mesh;
 }
 
+// An axis-aligned box: 24 vertices (four per face, outward normals) and 36
+// indices, so the PBR pass shades each face by its own normal and the lit and
+// shadowed sides of the same box differ.
+Mesh MakeBoxMesh(IDevice* dev, const std::string& name, const Vec3& center,
+                 const Vec3& half) {
+    Mesh mesh;
+    mesh.name = name;
+    struct Face { Vec3 n; Vec3 c[4]; };
+    const f32 x = half.x, y = half.y, z = half.z;
+    const Face faces[6] = {
+        {{0.0f, 0.0f, 1.0f}, {{-x, -y, z}, {x, -y, z}, {x, y, z}, {-x, y, z}}},
+        {{0.0f, 0.0f, -1.0f}, {{x, -y, -z}, {-x, -y, -z}, {-x, y, -z}, {x, y, -z}}},
+        {{1.0f, 0.0f, 0.0f}, {{x, -y, z}, {x, -y, -z}, {x, y, -z}, {x, y, z}}},
+        {{-1.0f, 0.0f, 0.0f}, {{-x, -y, -z}, {-x, -y, z}, {-x, y, z}, {-x, y, -z}}},
+        {{0.0f, 1.0f, 0.0f}, {{-x, y, z}, {x, y, z}, {x, y, -z}, {-x, y, -z}}},
+        {{0.0f, -1.0f, 0.0f}, {{-x, -y, -z}, {x, -y, -z}, {x, -y, z}, {-x, -y, z}}},
+    };
+    for (const Face& f : faces) {
+        const u32 base = static_cast<u32>(mesh.vertices.size());
+        for (const Vec3& corner : f.c) {
+            mesh.vertices.push_back({Vec3{center.x + corner.x, center.y + corner.y,
+                                          center.z + corner.z},
+                                     f.n, Vec2{0.5f, 0.5f}});
+        }
+        const u32 quad[6] = {base, base + 1, base + 2, base, base + 2, base + 3};
+        for (u32 i : quad) mesh.indices.push_back(i);
+    }
+    mesh.vertexBuffer = dev->CreateBuffer(mesh.vertices.data(),
+                                          mesh.vertices.size() * sizeof(Vertex));
+    mesh.indexBuffer = dev->CreateBuffer(mesh.indices.data(),
+                                         mesh.indices.size() * sizeof(u32));
+    mesh.indexFormat = IndexFormat::U32;
+    return mesh;
+}
+
+// Ground plane in the x/z plane at y = 0, normal +y.
+Mesh MakeGroundMesh(IDevice* dev, f32 extent) {
+    Mesh mesh;
+    mesh.name = "ground";
+    mesh.vertices = {
+        {Vec3{-extent, 0.0f, -extent}, Vec3{0.0f, 1.0f, 0.0f}, Vec2{0.0f, 0.0f}},
+        {Vec3{extent, 0.0f, -extent}, Vec3{0.0f, 1.0f, 0.0f}, Vec2{1.0f, 0.0f}},
+        {Vec3{extent, 0.0f, extent}, Vec3{0.0f, 1.0f, 0.0f}, Vec2{1.0f, 1.0f}},
+        {Vec3{-extent, 0.0f, extent}, Vec3{0.0f, 1.0f, 0.0f}, Vec2{0.0f, 1.0f}},
+    };
+    const u32 quad[6] = {0u, 1u, 2u, 0u, 2u, 3u};
+    for (u32 i : quad) mesh.indices.push_back(i);
+    mesh.vertexBuffer = dev->CreateBuffer(mesh.vertices.data(),
+                                          mesh.vertices.size() * sizeof(Vertex));
+    mesh.indexBuffer = dev->CreateBuffer(mesh.indices.data(),
+                                         mesh.indices.size() * sizeof(u32));
+    mesh.indexFormat = IndexFormat::U32;
+    return mesh;
+}
+
+// Sun along the fixed shadow-camera direction (RendererLighting.hpp) plus one
+// warm point light. Intensities stay modest: the composite tonemaps, and a
+// blown-out frame would make the structure checks meaningless.
 std::vector<Light> MakeTestLights() {
     Light sun;
     sun.type = LightType::Directional;
-    sun.direction = Vec3{0.3f, 0.4f, -0.9f};
-    sun.color = Color{1.0f, 1.0f, 1.0f, 1.0f};
-    sun.intensity = 3.0f;
+    sun.direction = kLightingSunDirection;
+    sun.color = Color{1.0f, 0.98f, 0.94f, 1.0f};
+    sun.intensity = 2.2f;
 
     Light point;
     point.type = LightType::Point;
-    point.position = Vec3{1.0f, 1.0f, 1.0f};
-    point.color = Color{1.0f, 0.8f, 0.6f, 1.0f};
-    point.intensity = 2.0f;
-    point.range = 4.0f;
+    point.position = Vec3{-0.4f, 1.5f, 1.9f};
+    point.color = Color{1.0f, 0.72f, 0.45f, 1.0f};
+    point.intensity = 0.9f;
+    point.range = 5.0f;
 
     return {sun, point};
 }
@@ -138,14 +199,32 @@ BS_TEST_CASE(PackLightBufferLayout) {
     BS_CHECK_EQ(empty.size(), static_cast<std::size_t>(kLightHeaderBytes));
     BS_CHECK_EQ(static_cast<u32>(empty[0]), 0u);
 
-    std::vector<u8> bytes = PackLightBuffer(MakeTestLights());
+    // Own lights with distinct values: packing must not depend on whatever the
+    // scene tests happen to light their set with.
+    std::vector<Light> lights;
+    {
+        Light sun;
+        sun.type = LightType::Directional;
+        sun.direction = Vec3{0.3f, 0.4f, -0.9f};
+        sun.color = Color{1.0f, 1.0f, 1.0f, 1.0f};
+        sun.intensity = 3.0f;
+        sun.range = 99.0f;  // ignored for a directional light
+        Light point;
+        point.type = LightType::Point;
+        point.position = Vec3{1.0f, 1.0f, 1.0f};
+        point.color = Color{1.0f, 0.5f, 0.25f, 1.0f};
+        point.intensity = 2.0f;
+        point.range = 4.0f;
+        lights = {sun, point};
+    }
+    std::vector<u8> bytes = PackLightBuffer(lights);
     BS_CHECK_EQ(bytes.size(),
                 static_cast<std::size_t>(kLightHeaderBytes + 2u * kLightRecordBytes));
     BS_CHECK_EQ(static_cast<u32>(bytes[0]), 2u);  // count
     BS_CHECK_EQ(static_cast<u32>(bytes[1]), 0u);  // padding
 
     // First record: directional light at origin, direction (0.3,0.4,-0.9),
-    // intensity 3, type flag 0.
+    // intensity 3, type flag 0; the range field is forced to 0.
     const u8* rec0 = bytes.data() + kLightHeaderBytes;
     auto readF32 = [](const u8* p) {
         f32 value;
@@ -303,6 +382,77 @@ BS_TEST_CASE(LightingPassCarriesResources) {
 // ---------------------------------------------------------------------------
 
 #ifdef BS_RENDERER_HAS_VULKAN
+namespace {
+
+/// Measures the scene structure the lighting stack is supposed to produce, so a
+/// regenerated golden cannot quietly become flat again. Regions are fixed by
+/// the 64x64 scene built by the test below.
+struct FrameStats {
+    int redPixels = 0;
+    int bluePixels = 0;
+    int yellowPixels = 0;
+    int groundPixels = 0;
+    double groundDarkMean = 0.0;
+    double groundLightMean = 0.0;
+    double boxTopMean = 0.0;
+    double boxSideMean = 0.0;
+    std::size_t distinctColours = 0;
+};
+
+double Luminance(u8 r, u8 g, u8 b) {
+    return 0.2126 * static_cast<double>(r) + 0.7152 * static_cast<double>(g) +
+           0.0722 * static_cast<double>(b);
+}
+
+double RegionLuminance(const std::vector<u8>& f, int x0, int x1, int y0, int y1) {
+    double sum = 0.0;
+    int n = 0;
+    for (int y = y0; y < y1; ++y) {
+        for (int x = x0; x < x1; ++x) {
+            const std::size_t i = (static_cast<std::size_t>(y) * 64u + static_cast<std::size_t>(x)) * 4u;
+            sum += Luminance(f[i], f[i + 1], f[i + 2]);
+            ++n;
+        }
+    }
+    return n > 0 ? sum / static_cast<double>(n) : 0.0;
+}
+
+FrameStats AnalyzeFrame(const std::vector<u8>& f) {
+    FrameStats s;
+    std::vector<std::array<u8, 3>> colours;
+    std::vector<double> ground;
+    colours.reserve(f.size() / 4u);
+    for (int y = 0; y < 64; ++y) {
+        for (int x = 0; x < 64; ++x) {
+            const std::size_t i = (static_cast<std::size_t>(y) * 64u + static_cast<std::size_t>(x)) * 4u;
+            const int r = f[i], g = f[i + 1], b = f[i + 2];
+            colours.push_back({{f[i], f[i + 1], f[i + 2]}});
+            if (r > g + 40 && r > b + 40) ++s.redPixels;            // red box
+            if (b > r + 40 && b > g + 40) ++s.bluePixels;           // blue box
+            if (r > 140 && g > 140 && (r > g ? r - g : g - r) < 45 && g > b + 55) ++s.yellowPixels;
+            if (g > 140 && g > r + 30 && g > b + 20) ground.push_back(Luminance(f[i], f[i + 1], f[i + 2]));
+        }
+    }
+    std::sort(colours.begin(), colours.end());
+    s.distinctColours = static_cast<std::size_t>(
+        std::unique(colours.begin(), colours.end()) - colours.begin());
+    s.groundPixels = static_cast<int>(ground.size());
+    if (ground.size() >= 20u) {
+        std::sort(ground.begin(), ground.end());
+        const std::size_t k = ground.size() / 20u;  // darkest/brightest 5 %
+        double dark = 0.0, light = 0.0;
+        for (std::size_t i = 0; i < k; ++i) dark += ground[i];
+        for (std::size_t i = ground.size() - k; i < ground.size(); ++i) light += ground[i];
+        s.groundDarkMean = dark / static_cast<double>(k);
+        s.groundLightMean = light / static_cast<double>(k);
+    }
+    s.boxTopMean = RegionLuminance(f, 22, 30, 20, 25);   // upward face of the red box
+    s.boxSideMean = RegionLuminance(f, 28, 33, 28, 33);  // its shaded right face
+    return s;
+}
+
+} // namespace
+
 BS_TEST_CASE(VulkanLightingGolden) {
     std::shared_ptr<IDevice> dev = CreateVulkanDevice();
     BS_CHECK(dev != nullptr);
@@ -316,13 +466,45 @@ BS_TEST_CASE(VulkanLightingGolden) {
     config.lights = MakeTestLights();
     Renderer renderer(dev, config);
 
-    Mesh mesh = MakeTriangleMesh(dev.get());
-    BS_CHECK(mesh.vertexBuffer != nullptr);
+    // Ground + three distinctly coloured boxes, lit by the fixed sun and one
+    // warm point light. Everything sits inside the sun's orthographic shadow
+    // volume, so the shadow pass has depth to write and the main pass has
+    // occlusion to sample.
+    Mesh ground = MakeGroundMesh(dev.get(), 4.5f);
+    Mesh boxA = MakeBoxMesh(dev.get(), "boxA", Vec3{-1.10f, 0.60f, -0.40f}, Vec3{0.60f, 0.60f, 0.60f});
+    Mesh boxB = MakeBoxMesh(dev.get(), "boxB", Vec3{0.85f, 0.40f, 0.80f}, Vec3{0.45f, 0.40f, 0.45f});
+    Mesh boxC = MakeBoxMesh(dev.get(), "boxC", Vec3{1.50f, 0.90f, -1.00f}, Vec3{0.40f, 0.90f, 0.40f});
 
-    DrawCommand draw;
-    draw.mesh = &mesh;
-    draw.vertexCount = 3;
-    renderer.RenderScene({draw});
+    Material groundMat;
+    groundMat.name = "ground";
+    groundMat.albedo = Color{0.15f, 0.80f, 0.20f, 1.0f};
+    groundMat.roughness = 0.9f;
+    Material matA;
+    matA.name = "red";
+    matA.albedo = Color{0.85f, 0.08f, 0.08f, 1.0f};
+    matA.roughness = 0.55f;
+    Material matB;
+    matB.name = "green";
+    matB.albedo = Color{0.10f, 0.15f, 0.85f, 1.0f};
+    matB.roughness = 0.55f;
+    Material matC;
+    matC.name = "blue";
+    matC.albedo = Color{0.85f, 0.80f, 0.10f, 1.0f};
+    matC.roughness = 0.45f;
+
+    std::vector<DrawCommand> draws;
+    struct Entry { Mesh* mesh; Material* mat; };
+    const Entry entries[4] = {{&ground, &groundMat}, {&boxA, &matA}, {&boxB, &matB}, {&boxC, &matC}};
+    for (const Entry& e : entries) {
+        DrawCommand d;
+        d.mesh = e.mesh;
+        d.material = e.mat;
+        d.indexed = true;
+        d.indexCount = e.mesh->IndexCount();
+        d.vertexCount = e.mesh->VertexCount();
+        draws.push_back(d);
+    }
+    renderer.RenderScene(draws);
 
     const std::vector<u8>& framebuffer = renderer.GetFramebuffer();
     BS_CHECK_EQ(framebuffer.size(), static_cast<std::size_t>(kSize) * kSize * 4u);
@@ -352,6 +534,28 @@ BS_TEST_CASE(VulkanLightingGolden) {
             }
         }
         BS_CHECK(static_cast<u32>(hi) - static_cast<u32>(lo) > 16u);
+    }
+    // Structural guard on the reference image. The golden comparison above
+    // only proves "unchanged"; these checks prove the frame actually contains
+    // the lit scene, so regenerating a golden cannot hide a broken pass.
+    {
+        const FrameStats s = AnalyzeFrame(golden);
+        // Ground plane plus three distinctly coloured boxes must all be present.
+        BS_CHECK(s.groundPixels > 500);
+        BS_CHECK(s.redPixels > 60);
+        BS_CHECK(s.bluePixels > 60);
+        BS_CHECK(s.yellowPixels > 60);
+        // Per-pixel shading, not four flat quads: a real tonemapped frame
+        // carries a long tail of distinct colours.
+        BS_CHECK(s.distinctColours >= 200u);
+        // Shadow mapping: a flat ground under a directional light is shaded
+        // uniformly, so a dark cluster adjacent to the boxes is cast shadow.
+        // (Verified against the debug dump: GTAO reads 255 = fully open there,
+        // so the darkening is the shadow map, not ambient occlusion.)
+        BS_CHECK(s.groundLightMean > 0.0);
+        BS_CHECK(s.groundDarkMean < s.groundLightMean * 0.85);
+        // Directional shading: the box top faces the sun, its side does not.
+        BS_CHECK(s.boxTopMean > s.boxSideMean * 1.4);
     }
     BS_CHECK(MaxByteDifference(framebuffer, golden) <= 8u);
 }

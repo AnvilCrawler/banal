@@ -5,24 +5,27 @@
 // for golden comparison.
 #include <banal/renderer/RendererRenderer.hpp>
 #include <banal/core/Asserts.hpp>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <tuple>
 
 namespace banal::rhi {
 namespace {
 
-// Append a 64-byte mat4 for the extra push-constant region (offset 32..96;
-// the material descriptor keeps offset 0..32).
-void PushMat4At(std::vector<u8>& out, u32 /*byteOffset*/, const Mat4& m) {
-    out.assign(64u, 0u);
-    std::memcpy(out.data(), m.m, sizeof(m.m));
+// Extra push-constant bytes (offset 32; the material descriptor keeps 0..32).
+// GTAO: (radius in texels, strength, pad, pad).
+void PushGtaoParams(std::vector<u8>& out) {
+    out.assign(16u, 0u);
+    const f32 params[4] = {3.0f, 1.0f, 0.0f, 0.0f};
+    std::memcpy(out.data(), params, sizeof(params));
 }
 
-// Composite pass extra push constants (offset 32): (roughness, bloomStrength,
-// exposure, pad).
+// Composite: (pad, bloom strength, exposure, pad).
 void PushCompositeParams(std::vector<u8>& out) {
-    out.assign(64u, 0u);
-    const f32 params[4] = {0.5f, 0.05f, 1.0f, 0.0f};
+    out.assign(16u, 0u);
+    const f32 params[4] = {0.0f, 1.5f, 1.0f, 0.0f};
     std::memcpy(out.data(), params, sizeof(params));
 }
 
@@ -44,12 +47,12 @@ void Renderer::EnsureLighting() {
     const u32 w = m_config.width;
     const u32 h = m_config.height;
 
-    auto makeTarget = [this, w, h](Format format, bool cpuAccessible) {
+    auto makeTarget = [this, w, h](Format format, bool cpuAccessible, u32 size) {
         ResourceDesc desc;
         desc.type = ResourceType::Texture;
         desc.format = format;
-        desc.width = w;
-        desc.height = h;
+        desc.width = size > 0 ? size : w;
+        desc.height = size > 0 ? size : h;
         desc.cpuAccessible = cpuAccessible;
         std::shared_ptr<IResource> resource = m_device->CreateResource(desc);
         BS_ASSERT_MSG(resource != nullptr, "Lighting target creation failed");
@@ -63,20 +66,38 @@ void Renderer::EnsureLighting() {
             std::move(resource), std::move(view)};
     };
 
-    std::tie(m_lightShadowResource, m_lightShadowView) = makeTarget(Format::R32_FLOAT, false);
-    std::tie(m_lightHdrResource, m_lightHdrView) = makeTarget(Format::RGBA16F, false);
-    std::tie(m_lightAoResource, m_lightAoView) = makeTarget(Format::R8_UNORM, false);
+    // Pass targets. The shadow map and the scene depth are real D32 depth
+    // attachments (not colour tricks), so the shadow pass writes depth and the
+    // GTAO pass can sample geometry depth later in the frame.
+    constexpr u32 kShadowMapSize = 128u;
+    // BS_RENDERER_DEBUG_DUMP additionally makes the intermediate attachments
+    // host-readable so RenderScene can write them out (see below). Off by
+    // default: a readback copy per attachment is not something the shipping
+    // frame should pay for.
+    const bool debugReadback = std::getenv("BS_RENDERER_DEBUG_DUMP") != nullptr;
+    std::tie(m_lightShadowResource, m_lightShadowView) =
+        makeTarget(Format::D32_FLOAT, debugReadback, kShadowMapSize);
+    std::tie(m_lightDepthResource, m_lightDepthView) =
+        makeTarget(Format::D32_FLOAT, debugReadback, 0u);
+    std::tie(m_lightHdrResource, m_lightHdrView) =
+        makeTarget(Format::RGBA16F, debugReadback, 0u);
+    std::tie(m_lightAoResource, m_lightAoView) =
+        makeTarget(Format::R8_UNORM, debugReadback, 0u);
     std::tie(m_lightFinalResource, m_lightFinalView) =
-        makeTarget(Format::RGBA8_UNORM, true);
+        makeTarget(Format::RGBA8_UNORM, true, 0u);
 
     // Fullscreen triangle for the GTAO / composite passes (same coverage as
     // the golden triangle: NDC +-2 covers the whole target).
     m_fullscreenMesh = std::make_shared<Mesh>();
     m_fullscreenMesh->name = "fullscreen";
+    // Classic fullscreen triangle: the -2..2 "covers the frame" triangle only
+    // maps UV [0.25,0.75] over the viewport, which would sample the centre
+    // quarter of the HDR target magnified. The overshooting triangle keeps
+    // vUv == ndc * 0.5 + 0.5 exactly across the visible pixels.
     m_fullscreenMesh->vertices = {
-        {Vec3{-2.0f, -2.0f, 0.0f}, Vec3{0.0f, 0.0f, 1.0f}, Vec2{0.0f, 0.0f}},
-        {Vec3{2.0f, -2.0f, 0.0f}, Vec3{0.0f, 0.0f, 1.0f}, Vec2{1.0f, 0.0f}},
-        {Vec3{0.0f, 2.0f, 0.0f}, Vec3{0.0f, 0.0f, 1.0f}, Vec2{0.5f, 1.0f}},
+        {Vec3{-1.0f, -1.0f, 0.0f}, Vec3{0.0f, 0.0f, 1.0f}, Vec2{0.0f, 0.0f}},
+        {Vec3{3.0f, -1.0f, 0.0f}, Vec3{0.0f, 0.0f, 1.0f}, Vec2{2.0f, 0.0f}},
+        {Vec3{-1.0f, 3.0f, 0.0f}, Vec3{0.0f, 0.0f, 1.0f}, Vec2{0.0f, 2.0f}},
     };
     const u8* fullscreenBegin = reinterpret_cast<const u8*>(m_fullscreenMesh->vertices.data());
     const std::vector<u8> fullscreenBytes(
@@ -87,30 +108,48 @@ void Renderer::EnsureLighting() {
     BS_ASSERT_MSG(m_fullscreenMesh->vertexBuffer != nullptr, "Fullscreen buffer failed");
 
     m_lightingShaders = MakeLightingShaders();
-    auto makePipeline = [this](const Shader* vs, const Shader* fs, Format target) {
+    auto makePipeline = [this](const Shader* vs, const Shader* fs, Format target,
+                               Format depth, bool depthWrite) {
         PipelineDesc desc;
         desc.vertexShader = vs;
         desc.fragmentShader = fs;
         desc.renderTargetFormat = target;
-        desc.depthWrite = false;
-        desc.cullTriangle = false;
+        desc.depthFormat = depth;
+        desc.depthWrite = depthWrite;
+        desc.cullTriangle = false;   // two-sided: thin ground + boxes both ways
         desc.lighting = true;
         std::shared_ptr<IPipeline> pipeline = m_device->CreateGraphicsPipeline(desc);
         BS_ASSERT_MSG(pipeline != nullptr, "Lighting pipeline creation failed");
         return pipeline;
     };
+    // Shadow: depth-only subpass (no colour attachment).
     m_shadowPipeline = makePipeline(&m_lightingShaders.shadowVertex,
-                                    &m_lightingShaders.shadowFragment, Format::R32_FLOAT);
+                                    &m_lightingShaders.shadowFragment, Format::Unknown,
+                                    Format::D32_FLOAT, true);
+    // Main: HDR colour + D32 depth, depth test and write on.
     m_mainPipeline = makePipeline(&m_lightingShaders.mainVertex,
-                                  &m_lightingShaders.mainFragment, Format::RGBA16F);
+                                  &m_lightingShaders.mainFragment, Format::RGBA16F,
+                                  Format::D32_FLOAT, true);
+    // Screen-space passes: colour only, no depth access.
     m_gtaoPipeline = makePipeline(&m_lightingShaders.gtaoVertex,
-                                  &m_lightingShaders.gtaoFragment, Format::R8_UNORM);
+                                  &m_lightingShaders.gtaoFragment, Format::R8_UNORM,
+                                  Format::Unknown, false);
     m_compositePipeline = makePipeline(&m_lightingShaders.compositeVertex,
                                        &m_lightingShaders.compositeFragment,
-                                       Format::RGBA8_UNORM);
+                                       Format::RGBA8_UNORM, Format::Unknown, false);
 
-    // Deterministic sun: shines along (0.3, 0.4, -0.9) from above-front-right.
-    m_lightViewProj = MakeLightViewProj(Vec3{0.3f, 0.4f, -0.9f}, 4.0f, 0.1f, 12.0f);
+    // Fixed camera and sun frames (shared with the golden tests), and the
+    // camera parameters the depth-based passes un-project with.
+    m_cameraViewProj = MakeCameraViewProj();
+    m_lightViewProj = MakeLightViewProj(kLightingSunDirection, kLightingSunOrthoSize,
+                                        kLightingSunNear, kLightingSunFar);
+    const Vec3 forward = kLightingCameraCenter - kLightingCameraEye;
+    const f32 forwardLen = std::sqrt(forward.x * forward.x + forward.y * forward.y +
+                                     forward.z * forward.z);
+    m_viewDir = Vec4{-forward.x / forwardLen, -forward.y / forwardLen,
+                     -forward.z / forwardLen, 0.0f};
+    m_cameraParams = Vec4{kLightingCameraOrthoSize, kLightingCameraNear, kLightingCameraFar,
+                          1.0f / static_cast<f32>(w)};
     m_lightingReady = true;
 }
 
@@ -192,6 +231,11 @@ void Renderer::Render(const PassList& passList) {
                 cmd->Draw(d.vertexCount, d.instanceCount);
             }
         }
+
+        // Each pass ends before the next one starts: on a real backend this
+        // closes the render pass so the next pass can sample what this one
+        // wrote.
+        cmd->EndPass();
     }
 
     cmd->End();
@@ -233,42 +277,51 @@ void Renderer::RenderScene(const std::vector<DrawCommand>& sceneDraws) {
     // through the shadow-depth and PBR main pipelines.
     EnsureLighting();
 
-    std::vector<u8> lightBytes = PackLightBuffer(m_config.lights);
-    if (m_lightBuffer == nullptr || lightBytes != m_lightBufferBytes) {
-        m_lightBufferBytes = std::move(lightBytes);
-        // Pad the GPU-side buffer well past the packed bytes; the PBR shader's
-        // dynamic loop may read ahead, and the CPU driver faults on over-reads.
-        // The CPU-side packed bytes stay exact for the layout test.
-        std::vector<u8> gpuBytes(512u, 0u);
-        std::memcpy(gpuBytes.data(), m_lightBufferBytes.data(), m_lightBufferBytes.size());
-        m_lightBuffer = m_device->CreateBuffer(gpuBytes.data(), static_cast<u32>(gpuBytes.size()));
-        BS_ASSERT_MSG(m_lightBuffer != nullptr, "Light buffer creation failed");
+    // Per-frame uniform block (lights + camera/sun projections + camera frame
+    // parameters), bound to every lighting pass at descriptor slot 1. The GPU
+    // copy is padded past the packed bytes: the PBR shader's dynamic loop may
+    // read ahead, and the CPU driver faults on over-reads.
+    std::vector<u8> sceneBytes = PackSceneBuffer(m_config.lights, m_cameraViewProj,
+                                                 m_lightViewProj, m_cameraParams, m_viewDir);
+    if (m_lightBuffer == nullptr || sceneBytes != m_lightBufferBytes) {
+        m_lightBufferBytes = std::move(sceneBytes);
+        m_lightBuffer = m_device->CreateBuffer(m_lightBufferBytes.data(),
+                                               static_cast<u32>(m_lightBufferBytes.size()));
+        BS_ASSERT_MSG(m_lightBuffer != nullptr, "Scene buffer creation failed");
     }
 
     PassList list = GetLightingPassList();
     BS_ASSERT_MSG(list.Size() == 7, "Lighting pass list must have seven passes");
 
-    // ShadowDepth: scene depth from the sun, written to an R32_FLOAT map.
-    list[3].renderTargets.push_back(m_lightShadowView.get());
-    PushMat4At(list[3].pushConstants, 32, m_lightViewProj);
+    // Pass 3 ShadowDepth: depth-only, rasterises the scene into the sun's D32 map.
+    list[3].depthStencil = m_lightShadowView.get();
+    list[3].storageBuffers.assign(2, nullptr);
+    list[3].storageBuffers[1] = m_lightBuffer.get();
 
-    // LightingMain: multi-light PBR into the RGBA16F HDR target.
+    // Pass 4 LightingMain: multi-light PBR into HDR, with the scene depth
+    // attachment written alongside (depth test + write on) for GTAO to read.
     list[4].renderTargets.push_back(m_lightHdrView.get());
+    list[4].depthStencil = m_lightDepthView.get();
     list[4].storageBuffers.assign(2, nullptr);
-    list[4].storageBuffers[1] = m_lightBuffer.get(); // slot 1: light SSBO
-    list[4].shaderResources.push_back(m_lightShadowView.get()); // slot 0: shadow map
-    PushMat4At(list[4].pushConstants, 32, m_lightViewProj);
+    list[4].storageBuffers[1] = m_lightBuffer.get();
+    list[4].shaderResources.assign(2, nullptr);
+    list[4].shaderResources[0] = m_lightShadowView.get();   // slot 0: sun depth map
 
-    // GTAO: ambient occlusion from the HDR buffer.
+    // Pass 5 GTAO: screen-space occlusion from the scene DEPTH attachment.
     list[5].renderTargets.push_back(m_lightAoView.get());
+    list[5].storageBuffers.assign(2, nullptr);
+    list[5].storageBuffers[1] = m_lightBuffer.get();
     list[5].shaderResources.assign(3, nullptr);
-    list[5].shaderResources[2] = m_lightHdrView.get(); // slot 2: scene colour
+    list[5].shaderResources[2] = m_lightDepthView.get();    // slot 2: scene depth
+    PushGtaoParams(list[5].pushConstants);
 
-    // CompositeHDR: sky IBL + AO + bloom + ACES into the readback target.
+    // Pass 6 CompositeHDR: HDR + AO -> bloom + ACES -> the RGBA8 readback target.
     list[6].renderTargets.push_back(m_lightFinalView.get());
+    list[6].storageBuffers.assign(2, nullptr);
+    list[6].storageBuffers[1] = m_lightBuffer.get();
     list[6].shaderResources.assign(4, nullptr);
-    list[6].shaderResources[2] = m_lightHdrView.get(); // slot 2: scene colour
-    list[6].shaderResources[3] = m_lightAoView.get();  // slot 3: AO
+    list[6].shaderResources[2] = m_lightHdrView.get();      // slot 2: HDR colour
+    list[6].shaderResources[3] = m_lightAoView.get();       // slot 3: AO
     PushCompositeParams(list[6].pushConstants);
 
     // Mesh copies carrying the lighting pipelines (DrawCommand holds a Mesh*).
@@ -313,6 +366,23 @@ void Renderer::RenderScene(const std::vector<DrawCommand>& sceneDraws) {
     list[6].AddDraw(compositeDraw);
 
     Render(list);
+
+    // Debug aid, off unless BS_RENDERER_DEBUG_DUMP names a directory: writes the
+    // intermediate lighting targets so a broken stage can be identified offline.
+    if (const char* dumpDir = std::getenv("BS_RENDERER_DEBUG_DUMP"); dumpDir != nullptr) {
+        auto writeRaw = [dumpDir](const char* name, const std::shared_ptr<IResource>& res) {
+            if (res == nullptr || res->GetData() == nullptr || res->GetDataSize() == 0u) return;
+            const std::string path = std::string(dumpDir) + "/dbg_" + name + ".bin";
+            if (std::FILE* f = std::fopen(path.c_str(), "wb")) {
+                std::fwrite(res->GetData(), 1, res->GetDataSize(), f);
+                std::fclose(f);
+            }
+        };
+        writeRaw("shadow", m_lightShadowResource);
+        writeRaw("hdr", m_lightHdrResource);
+        writeRaw("ao", m_lightAoResource);
+        writeRaw("depth", m_lightDepthResource);
+    }
 }
 
 } // namespace banal::rhi
