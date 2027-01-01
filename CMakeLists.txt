@@ -67,6 +67,19 @@ add_subdirectory(src/banal/editor)   # M8 — headless editor command/play-mode 
 add_subdirectory(src/banal/rpc)      # M9 — agent-control JSON-RPC server + CLI/MCP
 add_subdirectory(src/banal/export)   # M10 — one-shot export pipeline
 
+# Interactive Dear ImGui editor UI (spec 10, M14). Gated on top of the renderer
+# windowing + Vulkan options so the headless build never links ImGui/GLFW.
+option(BS_EDITOR_IMGUI "Build the interactive Dear ImGui editor (requires BS_RENDERER_WINDOWING + BS_RENDERER_VULKAN)" OFF)
+if(BS_EDITOR_IMGUI)
+    if(NOT BS_RENDERER_WINDOWING)
+        message(FATAL_ERROR "BS_EDITOR_IMGUI requires BS_RENDERER_WINDOWING")
+    endif()
+    if(NOT BS_RENDERER_VULKAN)
+        message(FATAL_ERROR "BS_EDITOR_IMGUI requires BS_RENDERER_VULKAN")
+    endif()
+    add_subdirectory(src/banal/editor/imgui)
+endif()
+
 add_executable(banalRuntime src/runtime/main.cpp)     # M1
 add_executable(banalEditor src/editor-app/main.cpp)   # M8
 add_executable(banalExport src/export-app/main.cpp)   # M10

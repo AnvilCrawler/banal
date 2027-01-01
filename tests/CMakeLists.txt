@@ -189,7 +189,28 @@ target_compile_definitions(banal_feature_tests PRIVATE
 
 add_test(NAME feature COMMAND banal_feature_tests)
 
-foreach(banal_test_target IN ITEMS
+# Interactive Dear ImGui editor UI (spec 10, M14): headless acceptance test that
+# inits GLFW on the null platform, builds the ImGui Vulkan backend via
+# EditorHost, renders >=1 frame, and asserts non-empty ImGui draw data. Only
+# built when BS_EDITOR_IMGUI is ON (windowing + Vulkan both ON).
+if(BS_EDITOR_IMGUI)
+    add_executable(banal_imgui_tests
+        test_main.cpp
+        test_editor_imgui.cpp
+    )
+    target_include_directories(banal_imgui_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_link_libraries(banal_imgui_tests PRIVATE
+        banal_doctest
+        banalcore
+        banalecs
+        banaleditor
+        banalrenderer
+        banaleditorimgui
+    )
+    add_test(NAME imgui COMMAND banal_imgui_tests)
+endif()
+
+set(banal_test_targets
         banal_core_tests
         banal_asset_tests
         banal_ecs_tests
@@ -203,5 +224,9 @@ foreach(banal_test_target IN ITEMS
         banal_export_tests
         banal_export_macos_tests
         banal_feature_tests)
+if(BS_EDITOR_IMGUI)
+    list(APPEND banal_test_targets banal_imgui_tests)
+endif()
+foreach(banal_test_target IN ITEMS ${banal_test_targets})
   target_link_libraries(${banal_test_target} PRIVATE banal_doctest)
 endforeach()
