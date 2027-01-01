@@ -139,9 +139,12 @@ target_link_libraries(banal_renderer_lighting_tests PRIVATE banalrenderer)
 
 add_test(NAME renderer COMMAND banal_renderer_tests)
 add_test(NAME renderer_lighting COMMAND banal_renderer_lighting_tests)
-# The windowing ctest entry only exists with both windowing and the Vulkan
-# backend; windowless builds keep the exact same ctest set as before.
-if(BS_RENDERER_WINDOWING AND BS_RENDERER_VULKAN)
+# The windowing ctest entry needs the windowing build option only: the
+# swapchain case inside the binary is self-guarded by BS_RENDERER_HAS_VULKAN,
+# so a windowing build on the null backend still runs the window abstraction
+# headlessly (GLFW null platform). Both Linux CI jobs build with windowing ON
+# so these tests always compile AND run.
+if(BS_RENDERER_WINDOWING)
     add_test(NAME windowing COMMAND banal_windowing_tests)
 endif()
 
