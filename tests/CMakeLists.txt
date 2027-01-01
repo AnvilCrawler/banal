@@ -144,6 +144,7 @@ target_include_directories(banal_windowing_tests PRIVATE "${CMAKE_CURRENT_SOURCE
 add_executable(banal_renderer_lighting_tests
     test_main.cpp
     test_renderer_lighting.cpp
+    test_descriptor_set_leak.cpp
 )
 target_include_directories(banal_renderer_lighting_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_definitions(banal_renderer_lighting_tests PRIVATE
