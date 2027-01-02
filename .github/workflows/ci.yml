@@ -88,10 +88,19 @@ jobs:
           Xvfb :99 -screen 0 1280x720x24 &
           echo "DISPLAY=:99" >> "$GITHUB_ENV"
 
+      - name: Select the Lavapipe driver
+        # The manifest is lvp_icd.x86_64.json or lvp_icd.json depending on the
+        # Mesa version. A wrong path means no Vulkan driver at all, so fail here.
+        run: |
+          icd="$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' | head -n 1)"
+          if [ -z "$icd" ]; then
+            echo "::error::No Lavapipe driver manifest in /usr/share/vulkan/icd.d"
+            exit 1
+          fi
+          echo "VK_ICD_FILENAMES=$icd" >> "$GITHUB_ENV"
+          echo "VK_DRIVER_FILES=$icd" >> "$GITHUB_ENV"
+
       - name: Configure (Vulkan + windowing + ImGui, CPU driver)
-        env:
-          VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
-          VK_DRIVER_FILES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
         run: >
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
           -DBS_RENDERER_VULKAN=ON -DBS_RENDERER_WINDOWING=ON -DBS_EDITOR_IMGUI=ON
@@ -100,9 +109,6 @@ jobs:
         run: cmake --build build -j "$(nproc)"
 
       - name: Run all tests
-        env:
-          VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
-          VK_DRIVER_FILES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
         run: ctest --test-dir build --output-on-failure
 
       - name: Upload test log on failure
