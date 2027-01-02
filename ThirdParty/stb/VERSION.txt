@@ -1,0 +1,6 @@
+Library: stb
+Upstream: https://github.com/nothings/stb
+Tag: HEAD
+Commit: 21866938dc8288aec83f31bb02e655a0d3847cd7
+Files: stb_image.h, stb_image_write.h, stb_truetype.h, stb_vorbis.c
+Local modifications: none

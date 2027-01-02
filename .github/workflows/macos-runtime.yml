@@ -24,6 +24,10 @@ concurrency:
   # cancel in progress.
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
+defaults:
+  run:
+    working-directory: Legacy
+
 jobs:
   macos-build-test-export:
     name: Build, test, export, and run (.app) on macOS

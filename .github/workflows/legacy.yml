@@ -1,0 +1,125 @@
+# The engine that the spec rebuild replaces; removed with Legacy/.
+name: Legacy CI
+
+on:
+  push:
+    branches:
+      - main
+      - "feat/**"
+  pull_request:
+    branches:
+      - main
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: Legacy
+
+jobs:
+  build-test:
+    name: Build and test (null backend)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake ninja-build glslang-tools libglfw3-dev
+
+      - name: Configure
+        # Windowing ON (null backend): the M13 window tests compile and run
+        # headlessly on the GLFW null platform, so CI can never silently
+        # exclude them again.
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DBS_RENDERER_VULKAN=OFF -DBS_RENDERER_WINDOWING=ON
+
+      - name: Build
+        run: cmake --build build -j "$(nproc)"
+
+      - name: Run all tests
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Run windowing suite explicitly
+        run: ctest --test-dir build -R '^windowing$' --output-on-failure
+
+      - name: Run end-to-end feature suite
+        run: ctest --test-dir build -R '^feature$' --output-on-failure
+
+      - name: Run renderer suite
+        run: ctest --test-dir build -R '^renderer$' --output-on-failure
+
+      - name: Verify runtime does not link editor code
+        run: |
+          nm build/bin/banalRuntime | tee /tmp/banal-runtime.symbols
+          if grep -Eiq '[^A-Za-z]editor[^A-Za-z]|banal::editor' /tmp/banal-runtime.symbols; then
+            echo "banalRuntime references editor symbols"
+            exit 1
+          fi
+
+  coverage:
+    name: Coverage gates
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake ninja-build python3 glslang-tools
+
+      - name: Run coverage gates
+        run: ./scripts/coverage.sh build-coverage
+
+  vulkan-lavapipe:
+    name: Vulkan + windowing (Lavapipe)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake ninja-build glslang-tools \
+            libvulkan-dev mesa-vulkan-drivers libglfw3-dev xvfb
+
+      - name: Start Xvfb (GLFW windows need a display)
+        run: |
+          Xvfb :99 -screen 0 1280x720x24 &
+          echo "DISPLAY=:99" >> "$GITHUB_ENV"
+
+      - name: Select the Lavapipe driver
+        # The manifest is lvp_icd.x86_64.json or lvp_icd.json depending on the
+        # Mesa version. A wrong path means no Vulkan driver at all, so fail here.
+        run: |
+          icd="$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' | head -n 1)"
+          if [ -z "$icd" ]; then
+            echo "::error::No Lavapipe driver manifest in /usr/share/vulkan/icd.d"
+            exit 1
+          fi
+          echo "VK_ICD_FILENAMES=$icd" >> "$GITHUB_ENV"
+          echo "VK_DRIVER_FILES=$icd" >> "$GITHUB_ENV"
+
+      - name: Configure (Vulkan + windowing + ImGui, CPU driver)
+        run: >
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
+          -DBS_RENDERER_VULKAN=ON -DBS_RENDERER_WINDOWING=ON -DBS_EDITOR_IMGUI=ON
+
+      - name: Build
+        run: cmake --build build -j "$(nproc)"
+
+      - name: Run all tests
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Upload test log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ctest-log
+          path: Legacy/build/Testing/Temporary/LastTest.log
+

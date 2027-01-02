@@ -1,112 +1,107 @@
-# Banal engine — top-level build.
-# Spec: 02-RepositoryLayout.md. Style: Hazel conventions (see 14-CodeStyle.md).
-cmake_minimum_required(VERSION 3.20)
+cmake_minimum_required(VERSION 3.30)
 
-# ---------------------------------------------------------------------------
-# Project + language standard. C++20 is mandatory for the whole engine.
-# ---------------------------------------------------------------------------
-project(banal
-  VERSION 0.1.0
-  DESCRIPTION "A production-grade, simple 3D game engine"
-  LANGUAGES CXX)
+# Our plain set() calls must override option() defaults in old subprojects (NVRHI declares 3.11).
+set(CMAKE_POLICY_DEFAULT_CMP0077 NEW)
 
+if(CMAKE_HOST_APPLE)
+	set(CMAKE_OSX_DEPLOYMENT_TARGET "13.3" CACHE STRING "Minimum macOS version")
+	set(CMAKE_OSX_ARCHITECTURES "arm64" CACHE STRING "macOS architectures (arm64 only)")
+	# nfd and GLFW ship Objective-C sources, and neither enables the language project-wide.
+	set(banal_languages C CXX OBJC)
+else()
+	set(banal_languages C CXX)
+endif()
+
+project(Banal VERSION 0.1.0 DESCRIPTION "Banal - 3D game engine" LANGUAGES ${banal_languages})
+
+# ---- Build type ----
+if(PROJECT_IS_TOP_LEVEL AND NOT CMAKE_BUILD_TYPE)
+	message(FATAL_ERROR "Use a preset: cmake --preset debug | release | dist | asan (see CMakePresets.json)")
+endif()
+if(NOT CMAKE_BUILD_TYPE MATCHES "^(Debug|Release|Dist)$")
+	message(FATAL_ERROR "CMAKE_BUILD_TYPE must be one of: Debug;Release;Dist")
+endif()
+
+# ---- Options ----
+option(BS_BUILD_EDITOR "Build the editor, BanalCTL and the editor tests" ON)
+option(BS_BUILD_TESTS "Build the test executables and register them with CTest" ON)
+option(BS_ENABLE_PROFILING "Build with the Tracy profiler" OFF)
+option(BS_WARNINGS_AS_ERRORS "Treat warnings in first-party targets as errors" ON)
+option(BS_ENABLE_SANITIZERS "ASan and UBSan on every target (Linux/macOS, Debug)" OFF)
+option(BS_ENABLE_TSAN "ThreadSanitizer on every target (Clang on Linux, Debug)" OFF)
+option(BS_BUILD_FUZZERS "Build the libFuzzer targets" OFF)
+option(BS_TEST_SELF_TEST_PROBES "Compile the probe tests that check the test harness itself" ON)
+
+if(CMAKE_BUILD_TYPE STREQUAL "Dist" AND (BS_BUILD_EDITOR OR BS_BUILD_TESTS))
+	message(FATAL_ERROR "Dist builds only BanalRuntime: configure with -DBS_BUILD_EDITOR=OFF -DBS_BUILD_TESTS=OFF (the 'dist' preset does this)")
+endif()
+
+# ---- Global settings ----
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
-
-# The test macros need the conforming preprocessor.
-if(MSVC)
-  add_compile_options($<$<COMPILE_LANGUAGE:CXX>:/Zc:preprocessor> $<$<COMPILE_LANGUAGE:CXX>:/utf-8>)
-endif()
-
-if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
-  set(CMAKE_BUILD_TYPE "Debug" CACHE STRING "Build type" FORCE)
-  set_property(CACHE CMAKE_BUILD_TYPE PROPERTY STRINGS Debug Release Dist)
-endif()
-
-# "Dist" is the runtime-only shipping config: no asserts, no editor, no RPC.
-if(CMAKE_BUILD_TYPE STREQUAL "Dist")
-  add_compile_definitions(BS_DIST=1)
-endif()
-
-# Single global build folder keeps the editor/runtime/tools side by side.
+# No C++20 modules here, and the dependency scan for them breaks on paths with spaces under MSVC.
+set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
-set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib")
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib")
+set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib")
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-# ---------------------------------------------------------------------------
-# Dependencies. Per spec 02: FetchContent pinned to commit SHAs; single-file
-# libs vendored under third_party/single_file; the Vulkan SDK is the only
-# system dependency. Nothing below is fetched at configure time so the core
-# library stays buildable with just a C++20 compiler.
-# ---------------------------------------------------------------------------
+# ---- Dist configuration: Release flags plus LTO. Must precede every target. ----
+foreach(lang C CXX)
+	set(CMAKE_${lang}_FLAGS_DIST "${CMAKE_${lang}_FLAGS_RELEASE}" CACHE STRING "${lang} flags for Dist" FORCE)
+endforeach()
+foreach(kind EXE SHARED MODULE STATIC)
+	set(CMAKE_${kind}_LINKER_FLAGS_DIST "${CMAKE_${kind}_LINKER_FLAGS_RELEASE}" CACHE STRING "${kind} linker flags for Dist" FORCE)
+endforeach()
+set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_DIST ON)
+# The empty last entry falls back to the imported target's untyped location.
+set(CMAKE_MAP_IMPORTED_CONFIG_DIST "Release;RelWithDebInfo;")
+
+# ---- Sanitizers ----
+if(BS_ENABLE_SANITIZERS)
+	if(MSVC OR NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
+		message(FATAL_ERROR "BS_ENABLE_SANITIZERS requires Linux/macOS and CMAKE_BUILD_TYPE=Debug")
+	endif()
+	add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined)
+	add_link_options(-fsanitize=address,undefined)
+endif()
+if(BS_ENABLE_TSAN)
+	if(BS_ENABLE_SANITIZERS)
+		message(FATAL_ERROR "BS_ENABLE_TSAN cannot be combined with BS_ENABLE_SANITIZERS")
+	endif()
+	if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang" OR NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
+		message(FATAL_ERROR "BS_ENABLE_TSAN requires Clang on Linux and CMAKE_BUILD_TYPE=Debug")
+	endif()
+	add_compile_options(-fsanitize=thread -fno-omit-frame-pointer)
+	add_link_options(-fsanitize=thread)
+endif()
+if(BS_BUILD_FUZZERS)
+	if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang" OR NOT BS_ENABLE_SANITIZERS OR NOT BS_BUILD_EDITOR)
+		message(FATAL_ERROR "BS_BUILD_FUZZERS requires Clang, BS_ENABLE_SANITIZERS=ON and BS_BUILD_EDITOR=ON")
+	endif()
+	add_compile_options(-fsanitize=fuzzer-no-link)
+endif()
+
+# ---- Modules and targets ----
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
-include(ThirdParty)   # FetchContent helpers + vendored single-file headers
+include(CompilerOptions)
+include(Platform)
+include(Dependencies)
+include(Shaders)
 
-# ---------------------------------------------------------------------------
-# Libraries and executables. The runtime never links editor code (editor is a
-# standalone executable; stripping is verified by a CI symbol check).
-# ---------------------------------------------------------------------------
-option(BS_ENABLE_COVERAGE "Instrument C++ sources with gcov coverage flags" OFF)
-if(BS_ENABLE_COVERAGE)
-  add_compile_options($<$<COMPILE_LANGUAGE:CXX>:--coverage>)
-  add_link_options(--coverage)
+add_subdirectory(Banal)
+add_subdirectory(Runtime)
+if(BS_BUILD_EDITOR)
+	add_subdirectory(Editor)
+	add_subdirectory(Tools/BanalCTL)
 endif()
-
-add_subdirectory(src/banal/core)
-add_subdirectory(src/banal/asset)
-add_subdirectory(src/banal/ecs)      # spec 05 — ECS + scene (EnTT behind Scene)
-add_subdirectory(src/banal/physics)  # M3
-add_subdirectory(src/banal/audio)    # spec 08 — miniaudio engine + ECS sync
-# Scripting (spec 09) vendors Lua 5.4, which ships as C sources, so the C
-# language is enabled right here — enable_language only publishes its compiler
-# settings to the scope it is called from, and this is the scope that builds the
-# module. Everything above still needs nothing but a C++20 compiler (spec 03).
-enable_language(C)
-add_subdirectory(src/banal/scripting) # spec 09 — Lua 5.4 + sol2 scripting
-# Renderer (spec 06, M4): NVRHI-style abstraction + headless null backend. The real
-# Vulkan backend is the one system dependency; the null backend runs the pipeline
-# on CPU so the renderer builds and tests headless.
-add_subdirectory(src/banal/renderer)
-add_subdirectory(src/banal/editor)   # M8 — headless editor command/play-mode surface
-add_subdirectory(src/banal/rpc)      # M9 — agent-control JSON-RPC server + CLI/MCP
-add_subdirectory(src/banal/export)   # M10 — one-shot export pipeline
-
-# Interactive Dear ImGui editor UI (spec 10, M14). Gated on top of the renderer
-# windowing + Vulkan options so the headless build never links ImGui/GLFW.
-option(BS_EDITOR_IMGUI "Build the interactive Dear ImGui editor (requires BS_RENDERER_WINDOWING + BS_RENDERER_VULKAN)" OFF)
-if(BS_EDITOR_IMGUI)
-    if(NOT BS_RENDERER_WINDOWING)
-        message(FATAL_ERROR "BS_EDITOR_IMGUI requires BS_RENDERER_WINDOWING")
-    endif()
-    if(NOT BS_RENDERER_VULKAN)
-        message(FATAL_ERROR "BS_EDITOR_IMGUI requires BS_RENDERER_VULKAN")
-    endif()
-    add_subdirectory(src/banal/editor/imgui)
+if(BS_BUILD_TESTS)
+	enable_testing()
+	include(Testing)
+	add_subdirectory(Tests)
 endif()
-
-add_executable(banalRuntime src/runtime/main.cpp)     # M1
-add_executable(banalEditor src/editor-app/main.cpp)   # M8
-add_executable(banalExport src/export-app/main.cpp)   # M10
-
-# Both executables consume the core (logging, app loop, clock), so they must
-# link it — that also propagates the core's PUBLIC include dir to them. The
-# The runtime additionally owns the scene, so it links the ECS (spec 05).
-# The editor links the editor core (which brings banalcore + banalecs transitively);
-# the runtime must never link the editor (editor is a standalone executable).
-target_link_libraries(banalRuntime PRIVATE banalcore banalecs banalasset)
-target_link_libraries(banalEditor  PRIVATE banalcore banalecs banaleditor)
-# M14: the interactive ImGui editor host is wired into the editor app so
-# `banalEditor --ui` opens a window and draws frames. Gated by the option so
-# headless/null builds keep the previous binary exactly.
-if(BS_EDITOR_IMGUI)
-    target_link_libraries(banalEditor PRIVATE banaleditorimgui)
-    target_compile_definitions(banalEditor PRIVATE BS_EDITOR_IMGUI=1)
-endif()
-target_link_libraries(banalExport  PRIVATE banal_export banalcore banalasset banalecs)
-
-# ---------------------------------------------------------------------------
-# Tests. doctest; 5 layers; coverage gates live in CI (see 13-Testing.md).
-# ---------------------------------------------------------------------------
-enable_testing()
-add_subdirectory(tests)

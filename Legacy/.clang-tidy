@@ -1,0 +1,21 @@
+---
+Checks: >
+  '-*',
+  'bugprone-*',
+  'cert-*',
+  'clang-analyzer-*',
+  'google-readability-*',
+  'misc-non-parameter-member',
+  'modernize-use-override',
+  'performance-*',
+  'readability-braces-around-statements',
+  'readability-container-size-empty',
+  'readability-make-member-function-const',
+  'modernize-use-trailing-return-type',
+  'modernize-use-nullptr',
+  'modernize-use-defaulted-and-deleted'
+WarningsAsErrors: '*'
+HeaderFilterRegex: '^/home/hermes/dsp-banal/src/'
+FormatStyle: file
+CheckOptions:
+  readability-braces-around-statements.MaxLines: 4
