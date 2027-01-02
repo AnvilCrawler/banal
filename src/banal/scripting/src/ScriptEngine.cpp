@@ -19,7 +19,6 @@
 #include <iomanip>
 #include <sstream>
 #include <string>
-#include <string_view>
 #include <unordered_set>
 #include <vector>
 
@@ -82,119 +81,6 @@ std::string JoinNames(const std::vector<std::string>& names) {
     return text;
 }
 
-// --- guarded string matching -------------------------------------------------
-//
-// A pattern-free match over a huge subject is O(n) per call, so even uncapped
-// it stays watchdog-visible; the cap just keeps a single call bounded.
-constexpr size_t kMaxMatchSubjectBytes = 1u << 20;  // 1 MiB
-//
-// The instruction-count watchdog cannot interrupt a *single* C call: Lua
-// patterns run through one opaque call in lstrlib, and a nested quantifier
-// like '(a+)+' backtracks exponentially (2^n), so one string.find over 60 'a'
-// characters outlives any budget (external review round 4: "a single slow
-// text match ran past 25 s"). The counter can only catch loops between calls,
-// so the pathological class is rejected before it runs: without a quantifier
-// inside a quantified capture, Lua pattern matching stays bounded near O(n*m)
-// and the watchdog regains control between calls.
-
-bool PatternHasNestedQuantifier(std::string_view pattern) {
-    size_t i = 0;
-    const size_t n = pattern.size();
-    bool inCapture = false;
-    bool captureHasQuantifier = false;
-    while (i < n) {
-        const char c = pattern[i];
-        if (c == '%') {
-            // '%bxy' is one element consuming its two delimiter chars.
-            i += (i + 1 < n && pattern[i + 1] == 'b') ? 4 : 2;
-            continue;
-        }
-        if (c == '[') {
-            // A class is one element: ']', '^' after '[', and '%x' inside it
-            // are data, so scan the class whole (a '*' inside [a*b] is a
-            // literal, not a quantifier).
-            size_t j = i + 1;
-            if (j < n && pattern[j] == '^') ++j;
-            if (j < n && pattern[j] == ']') ++j;
-            while (j < n && pattern[j] != ']') {
-                if (pattern[j] == '%') ++j;
-                ++j;
-            }
-            i = j + 1;  // past the ']' (or the end; stock Lua reports the error)
-            continue;
-        }
-        if (c == '(') {
-            inCapture = true;
-            captureHasQuantifier = false;
-            ++i;
-            continue;
-        }
-        if (c == ')') {
-            if (inCapture && captureHasQuantifier && i + 1 < n) {
-                const char q = pattern[i + 1];
-                if (q == '+' || q == '*' || q == '-' || q == '?') {
-                    return true;
-                }
-            }
-            inCapture = false;
-            captureHasQuantifier = false;
-            ++i;
-            continue;
-        }
-        if (c == '+' || c == '*' || c == '-' || c == '?') {
-            if (inCapture) {
-                captureHasQuantifier = true;
-            }
-        }
-        ++i;
-    }
-    return false;
-}
-
-// Wrapper installed over string.find/match/gmatch/gsub (upvalue 1 holds the
-// original). Every call path - string.find(s, p) and s:find(p) alike - goes
-// through the library table the metatable's __index points at, so wrapping
-// that table once covers both.
-int GuardedStringMatch(lua_State* L) {
-    const int arguments = lua_gettop(L);
-    if (arguments >= 1 && lua_isstring(L, 1) &&
-        lua_rawlen(L, 1) > kMaxMatchSubjectBytes) {
-        return luaL_error(L,
-                          "watchdog: string of %d bytes exceeds the %d-byte limit for pattern matching",
-                          static_cast<int>(lua_rawlen(L, 1)),
-                          static_cast<int>(kMaxMatchSubjectBytes));
-    }
-    if (arguments >= 2 && lua_isstring(L, 2)) {
-        std::string_view pattern;
-        pattern = std::string_view(lua_tostring(L, 2),
-                                   static_cast<size_t>(lua_rawlen(L, 2)));
-        if (PatternHasNestedQuantifier(pattern)) {
-            // C-formatted: lua_pushfstring has no '%.*s' precision option.
-            char message[256];
-            std::snprintf(message, sizeof(message),
-                          "watchdog: rejected string pattern '%.*s': a quantifier inside a "
-                          "quantified capture backtracks exponentially and cannot be interrupted",
-                          static_cast<int>(pattern.size()), pattern.data());
-            return luaL_error(L, "%s", message);
-        }
-    }
-    lua_pushvalue(L, lua_upvalueindex(1));
-    for (int argument = 1; argument <= arguments; ++argument) {
-        lua_pushvalue(L, argument);
-    }
-    lua_call(L, arguments, LUA_MULTRET);
-    return lua_gettop(L) - 1;
-}
-
-void WrapStringMatchLibrary(lua_State* L) {
-    lua_getglobal(L, "string");
-    for (const char* name : {"find", "match", "gmatch", "gsub"}) {
-        lua_getfield(L, -1, name);
-        lua_pushcclosure(L, &GuardedStringMatch, 1);
-        lua_setfield(L, -2, name);
-    }
-    lua_pop(L, 1);
-}
 
 } // namespace
 
@@ -247,10 +133,6 @@ ScriptEngine::ScriptEngine() {
     m_State->open_libraries(sol::lib::base, sol::lib::coroutine, sol::lib::math,
                             sol::lib::string, sol::lib::table, sol::lib::utf8);
 
-    // Before any environment copies it: the guard must be in the one table the
-    // string metatable's __index also points at (see GuardedStringMatch).
-    WrapStringMatchLibrary(GetState());
-
     BuildSandbox();
     RegisterApi();
 
@@ -289,7 +171,7 @@ ScriptEngine::~ScriptEngine() {
     // still run; after this line there is no state for the hook to fire in.
     lua_State* L = m_State != nullptr ? m_State->lua_state() : nullptr;
     if (L != nullptr) {
-        m_WatchdogSeconds = 5.0;
+        m_WatchdogSeconds = 0.25;
         m_WatchdogBudget = 2'000'000'000LL;
         ArmWatchdog(L);
         ReleaseReference(m_DriverReference);
@@ -332,6 +214,7 @@ void ScriptEngine::ArmWatchdog(lua_State* state) {
                              std::chrono::duration<double>(m_WatchdogSeconds));
     m_WatchdogSteps = 0;
     m_WatchdogArmed = true;
+    lua_setabort(state, 0);
     // Re-install the counting interval on the executing state for this call.
     // A budget overrun shortens it (see WatchdogHook) so throws escape
     // catchers quickly; without restoring it here, the next - innocent -
@@ -342,6 +225,14 @@ void ScriptEngine::ArmWatchdog(lua_State* state) {
     // was stopped).
     lua_sethook(state, &ScriptEngine::WatchdogHook, LUA_MASKCOUNT,
                 static_cast<int>(kWatchdogGranularity));
+}
+
+void ScriptEngine::DisarmWatchdog() {
+    m_WatchdogArmed = false;
+    // The abort flag belongs to the Lua universe, so any state clears it.
+    if (m_State != nullptr) {
+        lua_setabort(GetState(), 0);
+    }
 }
 
 void ScriptEngine::WatchdogHook(lua_State* L, lua_Debug* where) {
@@ -365,23 +256,11 @@ void ScriptEngine::WatchdogHook(lua_State* L, lua_Debug* where) {
         std::chrono::steady_clock::now() >= engine->m_WatchdogDeadline;
     if (outOfSteps || outOfTime) {
         // Stay armed: the budget is per call, so it re-arms at the next
-        // ArmWatchdog. Disarming here (as this once did) let any script that
-        // catches the error with pcall/coroutine.resume escape the watchdog
-        // entirely and spin forever: after the first swallowed error the VM
-        // ran completely unwatched for the rest of the call.
-        //
-        // The throw also has to survive *catchers*. A script like
-        //     while true do pcall(function() while true do end end) end
-        // spins ~1000x more inside the pcall than outside it, so a hook that
-        // only fires once per 1000 instructions always raises inside the
-        // caught body: every throw is swallowed and nothing progresses - a
-        // livelock where the engine still hangs (the original bug report).
-        // Once over budget, drop the interval to one instruction: the throw
-        // then lands on every instruction boundary, so the very first
-        // instruction executed outside any catcher unwinds to the driver,
-        // which reports the script and stops it. Escape takes at most a few
-        // tens of instructions instead of a full budget's worth. The
-        // granularity is restored for the next call by ArmWatchdog.
+        // ArmWatchdog. The abort flag stops pcall, xpcall and coroutine.resume
+        // from catching the error, so it unwinds straight to the engine. The
+        // one-instruction interval only matters for finalizers, which run in
+        // their own protected call; ArmWatchdog restores the granularity.
+        lua_setabort(L, 1);
         lua_sethook(L, &ScriptEngine::WatchdogHook, LUA_MASKCOUNT, 1);
         // Format with C, not Lua: lua_pushfstring (what luaL_error uses) has
         // no float/precision specifiers, and an "invalid option" error there

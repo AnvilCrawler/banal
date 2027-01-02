@@ -1,11 +1,7 @@
 #include <banal/rpc/HttpServer.hpp>
 
-#include <arpa/inet.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
-#include <unistd.h>
+#include "SocketCompat.hpp"
 
-#include <cerrno>
 #include <cctype>
 #include <cstring>
 #include <string>
@@ -16,15 +12,15 @@ namespace {
 
 // Read exactly `count` bytes into `buf`, retrying on short reads/EINTR.
 // Returns false on EOF or error before `count` bytes arrive.
-bool ReadExact(int fd, char* buf, size_t count) {
+bool ReadExact(net::Socket fd, char* buf, size_t count) {
     size_t total = 0;
     while (total < count) {
-        ssize_t n = read(fd, buf + total, count - total);
+        const long n = net::Recv(fd, buf + total, count - total);
         if (n == 0) {
             return false;
         }
         if (n < 0) {
-            if (errno == EINTR) {
+            if (net::IsInterrupted(net::LastError())) {
                 continue;
             }
             return false;
@@ -66,14 +62,14 @@ bool FindHeader(const std::string& headers, const char* lowerName, std::string& 
 }
 
 // Read the request up to and including the body. Fills `outRequest`.
-bool ReadRequest(int fd, std::string& outRequest) {
+bool ReadRequest(net::Socket fd, std::string& outRequest) {
     std::string buffer;
     char chunk[2048];
     // Accumulate headers until we find the blank line, tracking Content-Length.
     size_t contentLength = 0;
     bool headersComplete = false;
     while (!headersComplete) {
-        ssize_t n = read(fd, chunk, sizeof(chunk));
+        const long n = net::Recv(fd, chunk, sizeof(chunk));
         if (n <= 0) {
             return false;
         }
@@ -136,12 +132,15 @@ bool HttpServer::Start(const std::string& host, int port, Handler handler, int* 
     m_handler = std::move(handler);
     m_host = host;
 
-    m_listenFd = socket(AF_INET, SOCK_STREAM, 0);
-    if (m_listenFd < 0) {
+    if (!net::Startup()) {
         return false;
     }
-    int opt = 1;
-    setsockopt(m_listenFd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+    net::Socket listenFd = socket(AF_INET, SOCK_STREAM, 0);
+    if (!net::Valid(listenFd)) {
+        return false;
+    }
+    const int opt = 1;
+    net::SetOption(listenFd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
 
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
@@ -152,19 +151,18 @@ bool HttpServer::Start(const std::string& host, int port, Handler handler, int* 
         addr.sin_addr.s_addr = INADDR_LOOPBACK;
     }
 
-    if (bind(m_listenFd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) < 0) {
-        close(m_listenFd);
-        m_listenFd = -1;
+    if (bind(listenFd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) < 0) {
+        net::Close(listenFd);
         return false;
     }
-    if (listen(m_listenFd, 16) < 0) {
-        close(m_listenFd);
-        m_listenFd = -1;
+    if (listen(listenFd, 16) < 0) {
+        net::Close(listenFd);
         return false;
     }
+    m_listenFd = static_cast<std::intptr_t>(listenFd);
 
     socklen_t len = sizeof(addr);
-    if (getsockname(m_listenFd, reinterpret_cast<sockaddr*>(&addr), &len) == 0 && outPort) {
+    if (getsockname(listenFd, reinterpret_cast<sockaddr*>(&addr), &len) == 0 && outPort) {
         *outPort = ntohs(addr.sin_port);
     }
     m_port = outPort ? *outPort : port;
@@ -176,11 +174,12 @@ bool HttpServer::Start(const std::string& host, int port, Handler handler, int* 
 void HttpServer::Stop() {
     if (m_running.exchange(false)) {
         if (m_listenFd >= 0) {
-            // Closing an fd does not wake a thread blocked in accept() on
+            // Closing a socket does not wake a thread blocked in accept() on
             // it; without the shutdown() the join below can hang forever if
             // the accept thread already entered accept().
-            shutdown(m_listenFd, SHUT_RDWR);
-            close(m_listenFd);
+            const net::Socket listenFd = static_cast<net::Socket>(m_listenFd);
+            net::Shutdown(listenFd);
+            net::Close(listenFd);
             m_listenFd = -1;
         }
         if (m_acceptThread.joinable()) {
@@ -191,13 +190,11 @@ void HttpServer::Stop() {
 
 void HttpServer::AcceptLoop() {
     while (m_running.load()) {
-        int clientFd = accept(m_listenFd, nullptr, nullptr);
-        if (clientFd < 0) {
+        const net::Socket clientFd =
+            accept(static_cast<net::Socket>(m_listenFd), nullptr, nullptr);
+        if (!net::Valid(clientFd)) {
             if (!m_running.load()) {
                 break;
-            }
-            if (errno == EINTR) {
-                continue;
             }
             continue;
         }
@@ -226,14 +223,15 @@ void HttpServer::AcceptLoop() {
             std::string response = BuildResponse(status, responseBody);
             size_t written = 0;
             while (written < response.size()) {
-                ssize_t n = write(clientFd, response.data() + written, response.size() - written);
+                const long n =
+                    net::Send(clientFd, response.data() + written, response.size() - written);
                 if (n <= 0) {
                     break;
                 }
                 written += static_cast<size_t>(n);
             }
         }
-        close(clientFd);
+        net::Close(clientFd);
     }
 }
 

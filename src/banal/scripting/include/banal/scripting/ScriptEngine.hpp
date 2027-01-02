@@ -135,7 +135,7 @@ public:
     // on every call: that resets hook mask and counter even if a previous
     // frame left the coroutine's hook state corrupted.
     void ArmWatchdog(lua_State* state);
-    void DisarmWatchdog() { m_WatchdogArmed = false; }
+    void DisarmWatchdog();
     i64 GetWatchdogSteps() const { return m_WatchdogSteps; }
 
     // --- loading ----------------------------------------------------------

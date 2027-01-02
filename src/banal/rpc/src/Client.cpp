@@ -1,12 +1,7 @@
 #include <banal/rpc/Client.hpp>
 
-#include <arpa/inet.h>
-#include <netinet/in.h>
-#include <resolv.h>
-#include <sys/socket.h>
-#include <unistd.h>
+#include "SocketCompat.hpp"
 
-#include <cerrno>
 #include <cctype>
 #include <cstring>
 #include <sstream>
@@ -18,10 +13,13 @@ RpcClient::RpcClient(std::string host, int port, std::string token)
 
 namespace {
 
-int Connect(const std::string& host, int port) {
-    int fd = socket(AF_INET, SOCK_STREAM, 0);
-    if (fd < 0) {
-        return -1;
+net::Socket Connect(const std::string& host, int port) {
+    if (!net::Startup()) {
+        return net::kInvalid;
+    }
+    const net::Socket fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (!net::Valid(fd)) {
+        return net::kInvalid;
     }
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
@@ -30,16 +28,16 @@ int Connect(const std::string& host, int port) {
         addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     }
     if (connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) < 0) {
-        close(fd);
-        return -1;
+        net::Close(fd);
+        return net::kInvalid;
     }
     return fd;
 }
 
-bool SendRecv(int fd, const std::string& request, std::string& response) {
+bool SendRecv(net::Socket fd, const std::string& request, std::string& response) {
     size_t sent = 0;
     while (sent < request.size()) {
-        ssize_t n = write(fd, request.data() + sent, request.size() - sent);
+        const long n = net::Send(fd, request.data() + sent, request.size() - sent);
         if (n <= 0) {
             return false;
         }
@@ -50,7 +48,7 @@ bool SendRecv(int fd, const std::string& request, std::string& response) {
     std::string raw;
     size_t headerEnd = std::string::npos;
     for (;;) {
-        ssize_t n = read(fd, buf, sizeof(buf));
+        const long n = net::Recv(fd, buf, sizeof(buf));
         if (n <= 0) {
             break;
         }
@@ -96,7 +94,7 @@ bool SendRecv(int fd, const std::string& request, std::string& response) {
     size_t bodyStart = headerEnd + 4;
     size_t have = raw.size() - bodyStart;
     while (have < contentLength) {
-        ssize_t n = read(fd, buf, sizeof(buf));
+        const long n = net::Recv(fd, buf, sizeof(buf));
         if (n <= 0) {
             break;
         }
@@ -110,8 +108,8 @@ bool SendRecv(int fd, const std::string& request, std::string& response) {
 } // namespace
 
 std::string RpcClient::Post(const std::string& body) {
-    int fd = Connect(m_host, m_port);
-    if (fd < 0) {
+    const net::Socket fd = Connect(m_host, m_port);
+    if (!net::Valid(fd)) {
         m_connected = false;
         throw std::runtime_error("cannot connect to " + m_host + ":" +
                                  std::to_string(m_port));
@@ -128,7 +126,7 @@ std::string RpcClient::Post(const std::string& body) {
     req << body;
     std::string response;
     bool ok = SendRecv(fd, req.str(), response);
-    close(fd);
+    net::Close(fd);
     m_connected = ok;
     if (!ok) {
         throw std::runtime_error("transport error talking to " + m_host + ":" +

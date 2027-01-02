@@ -371,3 +371,38 @@ BS_TEST_CASE(failed_first_export_leaves_nothing_behind) {
     BS_CHECK(fs::exists(bundle / "Contents" / "Resources" / "game.manifest.json"));
     fs::remove_all(outDir);
 }
+
+// A previous export that cannot be moved aside must survive the failed
+// re-export: the destructor may only delete a destination it owns.
+BS_TEST_CASE(unmovable_previous_build_is_kept) {
+    const fs::path root{BANAL_EXPORT_TEST_PROJECT_DIR};
+    const fs::path projectDir = root / "project";
+    MakeProject(projectDir);
+    const fs::path outDir = root / "out-unmovable";
+    fs::remove_all(outDir);
+
+    ExportOptions options;
+    options.projectDir = projectDir.generic_string();
+    options.outputDir = outDir.generic_string();
+    options.gameName = "ExportGame";
+    options.runSmokeTest = false;
+
+    const ExportResult first = ExportProject(options);
+    BS_CHECK(first.ok);
+    const fs::path manifest = outDir / "ExportGame" / "game.manifest.json";
+    const std::string text = ReadFile(manifest);
+    BS_CHECK(!text.empty());
+
+    std::error_code ec;
+    fs::permissions(outDir, fs::perms::owner_read | fs::perms::owner_exec,
+                    fs::perm_options::replace, ec);
+    const ExportResult second = ExportProject(options);
+    fs::permissions(outDir, fs::perms::owner_all, fs::perm_options::replace, ec);
+
+    // As root or on Windows the rename may still succeed; then there is
+    // nothing to check here.
+    if (!second.ok) {
+        BS_CHECK(ReadFile(manifest) == text);
+    }
+    fs::remove_all(outDir);
+}

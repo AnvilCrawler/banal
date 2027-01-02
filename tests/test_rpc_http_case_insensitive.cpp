@@ -17,11 +17,7 @@
 #include <banal/rpc/RpcServer.hpp>
 #include <banal/rpc/commands/AllCommands.hpp>
 
-#include <arpa/inet.h>
-#include <netinet/in.h>
-#include <poll.h>
-#include <sys/socket.h>
-#include <unistd.h>
+#include <banal/rpc/src/SocketCompat.hpp>
 
 #include <chrono>
 #include <string>
@@ -32,36 +28,40 @@ using namespace banal::rpc;
 
 namespace {
 
-int ConnectLocal(int port) {
-    int fd = socket(AF_INET, SOCK_STREAM, 0);
+net::Socket ConnectLocal(int port) {
+    if (!net::Startup()) {
+        return net::kInvalid;
+    }
+    net::Socket fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (!net::Valid(fd)) {
+        return net::kInvalid;
+    }
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
     addr.sin_port = htons(static_cast<uint16_t>(port));
     inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
     if (connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) < 0) {
-        close(fd);
-        return -1;
+        net::Close(fd);
+        return net::kInvalid;
     }
     return fd;
 }
 
-std::string ReadAll(int fd) {
+std::string ReadAll(net::Socket fd) {
     std::string out;
     char buf[4096];
     for (;;) {
         // HTTP/1.1 keep-alive: the server does not close after responding,
         // so stop when the socket goes quiet rather than waiting for EOF.
-        pollfd pfd{fd, POLLIN, 0};
-        const int pr = poll(&pfd, 1, 3000);
-        if (pr <= 0) break;
-        ssize_t n = read(fd, buf, sizeof(buf));
+        if (!net::WaitReadable(fd, 3000)) break;
+        const long n = net::Recv(fd, buf, sizeof(buf));
         if (n <= 0) break;
         out.append(buf, static_cast<size_t>(n));
     }
     return out;
 }
 
-std::string PostRaw(int fd, const std::string& body, bool mixedCase, bool splitPacket) {
+std::string PostRaw(net::Socket fd, const std::string& body, bool mixedCase, bool splitPacket) {
     std::string req = "POST / HTTP/1.1\r\n"
                       "Host: 127.0.0.1\r\n"
                       "Content-Type: application/json\r\n";
@@ -70,12 +70,12 @@ std::string PostRaw(int fd, const std::string& body, bool mixedCase, bool splitP
     if (splitPacket) {
         // Headers first, body a moment later: two TCP segments, like curl and
         // most real clients produce.
-        write(fd, req.data(), req.size());
+        net::Send(fd, req.data(), req.size());
         std::this_thread::sleep_for(std::chrono::milliseconds(80));
-        write(fd, body.data(), body.size());
+        net::Send(fd, body.data(), body.size());
     } else {
         req += body;
-        write(fd, req.data(), req.size());
+        net::Send(fd, req.data(), req.size());
     }
     return ReadAll(fd);
 }
@@ -122,10 +122,10 @@ BS_TEST_CASE(http_body_reaches_handler) {
 
     const std::string body =
         R"({"jsonrpc":"2.0","method":"entity.create","params":{"name":"rpc_case_probe"},"id":1})";
-    int fd = ConnectLocal(port);
-    BS_CHECK(fd >= 0);
+    net::Socket fd = ConnectLocal(port);
+    BS_CHECK(net::Valid(fd));
     const std::string response = PostRaw(fd, body, /*mixedCase=*/true, /*splitPacket=*/false);
-    close(fd);
+    net::Close(fd);
 
     BS_CHECK(response.find("200 OK") != std::string::npos);
     Json doc = ParseBody(response);
@@ -146,10 +146,10 @@ BS_TEST_CASE(http_split_packet_content_length) {
 
     const std::string body =
         R"({"jsonrpc":"2.0","method":"entity.create","params":{"name":"rpc_split_probe"},"id":2})";
-    int fd = ConnectLocal(port);
-    BS_CHECK(fd >= 0);
+    net::Socket fd = ConnectLocal(port);
+    BS_CHECK(net::Valid(fd));
     const std::string response = PostRaw(fd, body, /*mixedCase=*/true, /*splitPacket=*/true);
-    close(fd);
+    net::Close(fd);
 
     Json doc = ParseBody(response);
     BS_CHECK(doc.isObject());
@@ -166,10 +166,10 @@ BS_TEST_CASE(http_lowercase_content_length) {
     BS_CHECK(StartServer(server, port));
 
     const std::string body = R"({"jsonrpc":"2.0","method":"server.info","id":3})";
-    int fd = ConnectLocal(port);
-    BS_CHECK(fd >= 0);
+    net::Socket fd = ConnectLocal(port);
+    BS_CHECK(net::Valid(fd));
     const std::string response = PostRaw(fd, body, /*mixedCase=*/false, /*splitPacket=*/true);
-    close(fd);
+    net::Close(fd);
 
     Json doc = ParseBody(response);
     BS_CHECK(doc.isObject());

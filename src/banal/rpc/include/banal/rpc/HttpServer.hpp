@@ -42,7 +42,8 @@ public:
 private:
     void AcceptLoop();
 
-    int m_listenFd = -1;
+    // A socket descriptor, stored wide so this header needs no Winsock.
+    std::intptr_t m_listenFd = -1;
     int m_port = 0;
     std::string m_host;
     Handler m_handler;

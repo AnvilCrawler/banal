@@ -10,7 +10,13 @@
 #include <banal/rpc/SceneStore.hpp>
 #include <banal/rpc/commands/AllCommands.hpp>
 
+#ifdef _WIN32
+#include <process.h>
+#define BanalGetPid() ::_getpid()
+#else
 #include <unistd.h>
+#define BanalGetPid() ::getpid()
+#endif
 
 #include <algorithm>
 #include <filesystem>
@@ -53,7 +59,7 @@ fs::path MakeTempProject(const std::string& tag) {
     static int counter = 0;
     const fs::path dir = fs::temp_directory_path() /
                          ("banal_rpc_" + tag + "_" + std::to_string(++counter) + "_" +
-                          std::to_string(static_cast<long>(::getpid())));
+                          std::to_string(static_cast<long>(BanalGetPid())));
     std::error_code ec;
     fs::remove_all(dir, ec);
     fs::create_directories(dir, ec);

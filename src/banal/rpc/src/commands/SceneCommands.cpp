@@ -50,20 +50,21 @@ void RegisterSceneCommands(CommandRegistry& registry) {
                 if (!value.isArray() || value.asArray().size() != 3) {
                     return CommandResult::Fail("gravity must be an array of 3 numbers");
                 }
-                s.gravity = Vec3{value.asArray()[0].asFloat(), value.asArray()[1].asFloat(),
-                                      value.asArray()[2].asFloat()};
+                s.gravity = Vec3{static_cast<f32>(value.asArray()[0].asFloat()),
+                                 static_cast<f32>(value.asArray()[1].asFloat()),
+                                 static_cast<f32>(value.asArray()[2].asFloat())};
             } else if (key == "ambientColor") {
                 if (!value.isArray() || value.asArray().size() != 4) {
                     return CommandResult::Fail("ambientColor must be an array of 4 numbers");
                 }
-                s.ambientColor = Color{value.asArray()[0].asFloat(),
-                                            value.asArray()[1].asFloat(),
-                                            value.asArray()[2].asFloat(),
-                                            value.asArray()[3].asFloat()};
+                s.ambientColor = Color{static_cast<f32>(value.asArray()[0].asFloat()),
+                                       static_cast<f32>(value.asArray()[1].asFloat()),
+                                       static_cast<f32>(value.asArray()[2].asFloat()),
+                                       static_cast<f32>(value.asArray()[3].asFloat())};
             } else if (key == "fixedTimestep") {
-                s.fixedTimestep = value.asFloat();
+                s.fixedTimestep = static_cast<f32>(value.asFloat());
             } else if (key == "fogDensity") {
-                s.fogDensity = value.asFloat();
+                s.fogDensity = static_cast<f32>(value.asFloat());
             } else if (key == "fogEnabled") {
                 s.fogEnabled = value.asBool();
             } else {

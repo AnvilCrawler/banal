@@ -664,6 +664,14 @@ void luaD_callnoyield (lua_State *L, StkId func, int nResults) {
 }
 
 
+/* banal patch: charge a caught error as 100 instructions to the count hook,
+ * since a stack-overflow error costs milliseconds but only ~5 VM instructions. */
+static void chargecaught (lua_State *L) {
+  if (L->hookmask & LUA_MASKCOUNT)
+    L->hookcount = (L->hookcount > 100) ? L->hookcount - 100 : 1;
+}
+
+
 /*
 ** Finish the job of 'lua_pcallk' after it was interrupted by an yield.
 ** (The caller, 'finishCcall', does the final call to 'adjustresults'.)
@@ -696,6 +704,7 @@ static int finishpcallk (lua_State *L,  CallInfo *ci) {
     func = luaF_close(L, func, status, 1);  /* can yield or raise an error */
     luaD_seterrorobj(L, status, func);
     luaD_shrinkstack(L);   /* restore stack size in case of overflow */
+    chargecaught(L);
     setcistrecst(ci, LUA_OK);  /* clear original status */
   }
   ci->callstatus &= ~CIST_YPCALL;
@@ -767,6 +776,7 @@ static void unroll (lua_State *L, void *ud) {
 */
 static CallInfo *findpcall (lua_State *L) {
   CallInfo *ci;
+  if (G(L)->banalabort) return NULL;  /* banal patch: abort skips pcalls */
   for (ci = L->ci; ci != NULL; ci = ci->previous) {  /* search for a pcall */
     if (ci->callstatus & CIST_YPCALL)
       return ci;
@@ -982,6 +992,7 @@ int luaD_pcall (lua_State *L, Pfunc func, void *u,
     status = luaD_closeprotected(L, old_top, status);
     luaD_seterrorobj(L, status, restorestack(L, old_top));
     luaD_shrinkstack(L);   /* restore stack size in case of overflow */
+    chargecaught(L);
   }
   L->errfunc = old_errfunc;
   return status;

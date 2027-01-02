@@ -157,6 +157,17 @@ LUA_API int lua_gethookcount (lua_State *L) {
 }
 
 
+/* banal patch: uncatchable abort flag, seen by pcall/xpcall/coroutine.resume */
+LUA_API void lua_setabort (lua_State *L, int on) {
+  G(L)->banalabort = (lu_byte)on;
+}
+
+
+LUA_API int lua_getabort (lua_State *L) {
+  return G(L)->banalabort;
+}
+
+
 LUA_API int lua_getstack (lua_State *L, int level, lua_Debug *ar) {
   int status;
   CallInfo *ci;
@@ -813,7 +824,7 @@ static void callerrfunc (lua_State *L, void *ud) {
 
 
 l_noret luaG_errormsg (lua_State *L) {
-  if (L->errfunc != 0) {  /* is there an error handling function? */
+  if (L->errfunc != 0 && !G(L)->banalabort) {  /* banal patch: no handler */
     StkId errfunc = restorestack(L, L->errfunc);
     lua_assert(ttisfunction(s2v(errfunc)));
     setobjs2s(L, L->top.p, L->top.p - 1);  /* move argument */

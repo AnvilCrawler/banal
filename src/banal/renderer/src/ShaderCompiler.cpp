@@ -6,10 +6,15 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <string>
+#ifdef _WIN32
+#include <process.h>
+#else
 #include <unistd.h>
+#endif
 
 namespace banal::rhi {
 namespace {
@@ -24,11 +29,26 @@ const char* StageExtension(Shader::Stage stage) {
     return ".glsl";
 }
 
+int CurrentPid() {
+#ifdef _WIN32
+    return ::_getpid();
+#else
+    return ::getpid();
+#endif
+}
+
 // Run a shell command, capturing combined stdout+stderr and the exit code.
 bool RunCapture(const std::string& cmd, std::string* outLog) {
     // Redirect stderr into stdout so compiler diagnostics are captured.
     std::string wrapped = cmd + " 2>&1";
+#ifdef _WIN32
+    // cmd.exe strips the outer quotes of a command that starts with a quote,
+    // so the whole command needs one extra pair of double quotes.
+    wrapped = "\"" + wrapped + "\"";
+    FILE* pipe = _popen(wrapped.c_str(), "r");
+#else
     FILE* pipe = popen(wrapped.c_str(), "r");
+#endif
     if (pipe == nullptr) return false;
     char buffer[512];
     std::ostringstream ss;
@@ -36,7 +56,11 @@ bool RunCapture(const std::string& cmd, std::string* outLog) {
     while ((n = fread(buffer, 1, sizeof(buffer), pipe)) > 0) {
         ss.write(buffer, static_cast<std::streamsize>(n));
     }
+#ifdef _WIN32
+    int status = _pclose(pipe);
+#else
     int status = pclose(pipe);
+#endif
     if (outLog) *outLog = ss.str();
     // pclose returns the exit status; a zero exit code means success.
     return status == 0;
@@ -45,8 +69,10 @@ bool RunCapture(const std::string& cmd, std::string* outLog) {
 std::string TempPath(const std::string& suffix) {
     static unsigned counter = 0;
     ++counter;
-    return std::string("/tmp/banal_shader_") + std::to_string(::getpid()) + "_"
-         + std::to_string(counter) + suffix;
+    const std::filesystem::path dir = std::filesystem::temp_directory_path();
+    return (dir / ("banal_shader_" + std::to_string(CurrentPid()) + "_" +
+                   std::to_string(counter) + suffix))
+        .generic_string();
 }
 
 // Compile with glslangValidator: -V (SPIR-V) -o <out> <in>. The stage is taken

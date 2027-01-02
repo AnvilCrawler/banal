@@ -25,6 +25,17 @@
 #include <mach-o/dyld.h>
 #endif
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <process.h>
+#endif
+
 namespace fs = std::filesystem;
 using banal::Json;
 using banal::PakEntry;
@@ -159,7 +170,7 @@ bool ValidateProject(const fs::path& projectDir, std::vector<std::string>* error
     bool ok = true;
     for (const auto& scenePath : scenes) {
         std::string error;
-        auto scene = ecs::SceneSerializer::LoadFromFile(scenePath, &error);
+        auto scene = ecs::SceneSerializer::LoadFromFile(scenePath.string(), &error);
         if (!scene) {
             errors->push_back(scenePath.generic_string() + ": " + error);
             ok = false;
@@ -195,6 +206,27 @@ bool RunRuntimeSmoke(const std::string& executable, const std::string& pakPath, 
     }
     if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
         if (outError) *outError = "runtime smoke process exited with status " + std::to_string(status);
+        return false;
+    }
+    return true;
+#elif defined(_WIN32)
+    // _wspawnv joins argv with spaces and does no quoting, so the pak path is
+    // wrapped in double quotes here.
+    const std::wstring exe = fs::path{executable}.wstring();
+    const std::wstring quotedPak = L"\"" + fs::path{pakPath}.wstring() + L"\"";
+    wchar_t* argv[] = {
+        const_cast<wchar_t*>(L"banalRuntime"),
+        const_cast<wchar_t*>(L"--pak"),
+        const_cast<wchar_t*>(quotedPak.c_str()),
+        nullptr
+    };
+    const int rc = _wspawnv(_P_WAIT, exe.c_str(), argv);
+    if (rc == -1) {
+        if (outError) *outError = "runtime smoke process could not be started";
+        return false;
+    }
+    if (rc != 0) {
+        if (outError) *outError = "runtime smoke process exited with status " + std::to_string(rc);
         return false;
     }
     return true;
@@ -442,7 +474,8 @@ class DestinationSwap {
         if (!backup_.empty()) {
             fs::remove_all(target_, ec);         // drop the failed attempt
             fs::rename(backup_, target_, ec);    // put the old build back
-        } else if (!target_.empty()) {
+            backup_.clear();                     // a failed restore deletes nothing more
+        } else if (owned_ && !target_.empty()) {
             // First export, so there is nothing to restore: the folder at
             // target_ can only be this attempt's half-written output. The
             // earlier behaviour left it in place, and unless the failure
@@ -458,7 +491,10 @@ class DestinationSwap {
         if (!DestinationSafeToRemove(target, projectDir, why)) return false;
         target_ = target;
         std::error_code ec;
-        if (!fs::exists(target_, ec) || fs::is_empty(target_, ec)) return true;
+        if (!fs::exists(target_, ec) || fs::is_empty(target_, ec)) {
+            owned_ = true;
+            return true;
+        }
         std::random_device rd;
         std::ostringstream name;
         name << '.' << target_.filename().string() << ".banal-old-" << std::hex << rd();
@@ -467,8 +503,9 @@ class DestinationSwap {
         if (ec) {
             *why = "failed to set aside previous export: " + ec.message();
             backup_.clear();
-            return false;
+            return false;                      // not ours: the destructor must not touch target_
         }
+        owned_ = true;
         return true;
     }
 
@@ -484,6 +521,7 @@ class DestinationSwap {
     fs::path target_;
     fs::path backup_;
     bool committed_ = false;
+    bool owned_ = false;   // true only once Prepare() claimed target_ for this attempt
 };
 
 } // namespace
@@ -676,6 +714,14 @@ std::string CurrentExecutablePath() {
     const ssize_t len = ::readlink("/proc/self/exe", buffer.data(), buffer.size() - 1);
     if (len <= 0) return {};
     return std::string(buffer.data(), static_cast<size_t>(len));
+#elif defined(_WIN32)
+    std::wstring buffer(MAX_PATH, L'\0');
+    for (;;) {
+        const DWORD len = ::GetModuleFileNameW(nullptr, buffer.data(), static_cast<DWORD>(buffer.size()));
+        if (len == 0) return {};
+        if (len < buffer.size()) return fs::path{buffer.substr(0, len)}.generic_string();
+        buffer.resize(buffer.size() * 2);
+    }
 #else
     return {};
 #endif
@@ -689,7 +735,14 @@ std::string ResolveRuntimePath(const std::string& selfExePath) {
     //    (build/bin/banalExport next to build/bin/banalRuntime) and the
     //    .app bundle layout (Contents/MacOS/) both put the two binaries in
     //    the same directory.
+#ifdef _WIN32
+    auto candidate = self.parent_path() / "banalRuntime.exe";
+    if (fs::exists(candidate, ec) && !fs::is_directory(candidate, ec))
+        return candidate.generic_string();
+    candidate = self.parent_path() / "banalRuntime";
+#else
     auto candidate = self.parent_path() / "banalRuntime";
+#endif
     if (fs::exists(candidate, ec) && !fs::is_directory(candidate, ec))
         return candidate.generic_string();
     // 2. Bundle-relative fallback: when the export tool itself was invoked
@@ -728,7 +781,11 @@ ExportResult ExportProject(const ExportOptions& options) {
     const fs::path gameDir = fs::path{options.outputDir} / options.gameName;
     const fs::path assetsDir = gameDir / "Assets";
     const std::string pakName = options.gameName + ".bpak";
+#ifdef _WIN32
+    const std::string runtimeName = "banalRuntime.exe";
+#else
     const std::string runtimeName = "banalRuntime";
+#endif
     result.outputPath = gameDir.generic_string();
     result.pakPath = (assetsDir / pakName).generic_string();
     result.manifestPath = (gameDir / "game.manifest.json").generic_string();

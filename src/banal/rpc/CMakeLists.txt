@@ -38,7 +38,8 @@ target_include_directories(banalrpc PUBLIC
 )
 # Physics headers live at src/banal/physics/*.hpp and include ECS headers as
 # <banal/ecs/include/...>, so the src root must be on the include path.
-target_include_directories(banalrpc PRIVATE "${CMAKE_SOURCE_DIR}/src")
+# PUBLIC: the test suite includes <banal/rpc/src/SocketCompat.hpp> from here.
+target_include_directories(banalrpc PUBLIC "${CMAKE_SOURCE_DIR}/src")
 
 target_compile_features(banalrpc PUBLIC cxx_std_20)
 set_target_properties(banalrpc PROPERTIES CXX_EXTENSIONS OFF)
@@ -49,6 +50,10 @@ set_target_properties(banalrpc PROPERTIES CXX_EXTENSIONS OFF)
 target_link_libraries(banalrpc PUBLIC
     banalcore banalecs banalasset banaudio banalphysics banascript banal_export
     Threads::Threads)
+
+if(WIN32)
+    target_link_libraries(banalrpc PUBLIC ws2_32)
+endif()
 
 if(CMAKE_BUILD_TYPE STREQUAL "Dist")
   target_compile_definitions(banalrpc PUBLIC BS_DIST=1)

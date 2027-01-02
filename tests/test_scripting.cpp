@@ -422,9 +422,8 @@ BS_TEST_CASE(scripting_watchdog_covers_loop_shapes) {
     BS_CHECK(WatchdogStops("wd_pcall_recursion.lua",
         "        local f; f = function() pcall(f) pcall(f) end\n"
         "        while true do pcall(f) end\n"));
-    // Slow text matching: string.gmatch over a pathological pattern burns
-    // real instructions, so the instruction-count watchdog must catch it too
-    // (same report: "a bad string pattern ran past 25 seconds").
+    // Slow text matching: many short matches in a loop burn real
+    // instructions, so the instruction-count watchdog must catch it too.
     BS_CHECK(WatchdogStops("wd_string_pattern.lua",
         "        local s = string.rep('a', 200) .. 'b'\n"
         "        local n = 0\n"
@@ -547,7 +546,7 @@ BS_TEST_CASE(scripting_watchdog_default_budget_recursion) {
         "    self.frames = self.frames + 1\n"
         "    if self.frames == 1 then\n"
         "        local f; f = function() pcall(f) pcall(f) end\n"
-        "        pcall(f)\n"
+        "        while true do pcall(f) end\n"
         "    end\n"
         "end\n"
         "return Class\n");
@@ -556,11 +555,16 @@ BS_TEST_CASE(scripting_watchdog_default_budget_recursion) {
     runtime.scene.AddComponent<ecs::ScriptComponent>(entity).scriptPath = path.string();
     // Frame errors are per-frame: poll as the run unfolds.
     bool reported = false;
+    const auto start = std::chrono::steady_clock::now();
     for (int frame = 0; frame < 4 && !reported; ++frame) {
         runtime.Tick();
         reported = runtime.FrameErrorContains("watchdog");
     }
+    const double seconds = std::chrono::duration<double>(
+        std::chrono::steady_clock::now() - start).count();
     BS_CHECK(reported);
+    // Once froze for 50 s here while still passing the reported check.
+    BS_CHECK(seconds < 3.0);
 }
 
 BS_TEST_CASE(scripting_watchdog_default_budget_xpcall_body_and_handler) {
@@ -588,11 +592,10 @@ BS_TEST_CASE(scripting_watchdog_default_budget_xpcall_body_and_handler) {
     BS_CHECK(reported);
 }
 
-// One call is the shape an instruction counter cannot see: string.find with a
-// nested quantifier is a single C call that backtracks exponentially, so no
-// budget setting stops it. The engine rejects that pattern class up front
-// instead of pretending the counter would eventually catch it.
-BS_TEST_CASE(scripting_watchdog_rejects_uncatchable_slow_match) {
+// One string.find is a single C call, so the VM runs no instructions while a
+// pattern such as repeated '.-' backtracks. The matcher calls the count hook
+// itself (lstrlib.c), so the watchdog can still stop it.
+BS_TEST_CASE(scripting_watchdog_stops_one_slow_match) {
     Runtime runtime;
     const fs::path path = WriteScript(
         "wd_def_slow_match.lua",
@@ -600,9 +603,7 @@ BS_TEST_CASE(scripting_watchdog_rejects_uncatchable_slow_match) {
         "function Class.update(self, dt)\n"
         "    self.frames = self.frames + 1\n"
         "    if self.frames == 1 then\n"
-        "        local s = string.rep('a', 64) .. 'b'\n"
-        "        local a, b = string.find(s, '^(a+)+$')\n"
-        "        self.found = a\n"
+        "        string.find(string.rep('a', 400), string.rep('.-', 8) .. 'b')\n"
         "    end\n"
         "end\n"
         "return Class\n");
@@ -612,11 +613,41 @@ BS_TEST_CASE(scripting_watchdog_rejects_uncatchable_slow_match) {
     // Frame errors are per-frame: poll as the run unfolds (the fault only
     // happens on the first frame, guarded by self.frames == 1).
     bool reported = false;
+    const auto start = std::chrono::steady_clock::now();
     for (int frame = 0; frame < 4 && !reported; ++frame) {
         runtime.Tick();
-        reported = runtime.FrameErrorContains("rejected string pattern");
+        reported = runtime.FrameErrorContains("watchdog");
     }
+    const double seconds = std::chrono::duration<double>(
+        std::chrono::steady_clock::now() - start).count();
     BS_CHECK(reported);
+    BS_CHECK(seconds < 3.0);
+}
+
+// The pattern filter is gone, so ordinary patterns just run.
+BS_TEST_CASE(scripting_ordinary_patterns_work) {
+    Runtime runtime;
+    const fs::path path = WriteScript(
+        "wd_ordinary_patterns.lua",
+        "local Class = { frames = 0 }\n"
+        "function Class.update(self, dt)\n"
+        "    self.frames = self.frames + 1\n"
+        "    local a, b, c = string.match('2027-01-02', '(%d+)-(%d+)-(%d+)')\n"
+        "    local d, e = ('10-20'):match('(%d+)-(%d+)')\n"
+        "    local f, g = ('1+2'):match('(%d+)+(%d+)')\n"
+        "    local h = string.find(string.rep('x', 1100000) .. 'y', 'y', 1, true)\n"
+        "    if a == '2027' and b == '01' and c == '02' and d == '10'\n"
+        "        and e == '20' and f == '1' and g == '2' and h == 1100001 then\n"
+        "        self.ok = 1\n"
+        "    end\n"
+        "end\n"
+        "return Class\n");
+    const ecs::Entity entity = runtime.scene.CreateEntity("runner");
+    runtime.scene.AddComponent<ecs::Transform>(entity);
+    runtime.scene.AddComponent<ecs::ScriptComponent>(entity).scriptPath = path.string();
+    runtime.Tick();
+    BS_CHECK(runtime.system->GetFrameErrors().empty());
+    BS_CHECK(runtime.FieldInt(entity, "ok", 0) == 1);
 }
 
 // A finalizer is the other blind spot by construction: the stock VM turns
