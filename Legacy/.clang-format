@@ -1,0 +1,15 @@
+# Based on the Hazel/LLVM style used by the spec (14-CodeStyle.md).
+BasedOnStyle: LLVM
+Language: Cpp
+IndentWidth: 8
+TabWidth: 8
+UseTab: ForIndentation
+ColumnLimit: 100
+BreakBeforeBraces: Allman
+AllowShortFunctionsOnASingleLine: Inline
+ShortNamespaceLines: 1
+SpaceBeforeCtorColon: true
+PointerAlignment: Left
+FixupWindowsKeywords: true
+SortIncludes: true
+NamespaceAlignment: Inner

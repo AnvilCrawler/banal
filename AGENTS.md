@@ -1,21 +1,9 @@
 # AGENTS.md — Banal development guide
 
-> **Temporary note: this guide describes the target repository.** Phase P1 in
-> [PLAN.md](PLAN.md) brings the repository in line with it; delete this note then.
-> Until that is done, the paths, presets, scripts, skills and `BanalCTL`
-> subcommands below do not exist. Use these instead:
->
-> | Guide | Today |
-> |---|---|
-> | `Banal/Source/Banal/`, `Editor/`, `Runtime/` | `src/banal/`, `src/banal/editor/` + `src/editor-app/`, `src/runtime/` |
-> | `Tests/`, `Tests/Goldens/`, `Docs/` | `tests/`, `tests/golden/`, `docs/` |
-> | `Docs/design/*.md` | Not in the repository; use `docs/REQUIREMENTS.md` and `docs/DESIGN.md` |
-> | `cmake --preset debug` | `cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug`, then `cmake --build build -j` |
-> | `Tools/run_all_tests.*` | `ctest --test-dir build --output-on-failure` |
-> | Vulkan, windowing and ImGui | Add `-DBS_RENDERER_VULKAN=ON -DBS_RENDERER_WINDOWING=ON -DBS_EDITOR_IMGUI=ON` |
-> | `BanalCTL mcp` | `banalctl-mcp` |
->
-> The golden rules apply now.
+> **The engine is being rebuilt to the spec, milestone by milestone.** [PLAN.md](PLAN.md) says what
+> exists so far; skills marked `status: planned` describe parts that do not exist yet. `Legacy/`
+> holds the engine being replaced: port from it where it fits, but add nothing to it. Each part is
+> deleted once its replacement passes.
 
 Banal is a C++20 3D game engine for Windows, macOS and Ubuntu 24+. It renders with NVRHI on Vulkan, simulates physics with Jolt, plays audio with miniaudio and runs Lua 5.4 game scripts. Games are authored in a standalone editor (`BanalEditor`) that AI agents can drive completely through JSON-RPC (`BanalCTL` CLI or `BanalCTL mcp`). Exported games run on `BanalRuntime`, which contains no editor code.
 

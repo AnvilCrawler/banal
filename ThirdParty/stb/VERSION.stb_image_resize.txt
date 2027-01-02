@@ -1,0 +1,6 @@
+Library: stb_image_resize
+Upstream: https://github.com/nothings/stb_image_resize
+Tag: HEAD
+Commit: a4f303e34a92d1410d510cbe85a1781ce4b8c9fd
+Files: stb_image_resize2.h
+Local modifications: none

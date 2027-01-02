@@ -1,25 +1,29 @@
-# banal — Implementation Plan
+# Banal — Implementation Plan
 
-**Requirements:** [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md) (takes precedence) · **Design:** [docs/DESIGN.md](docs/DESIGN.md) v0.2, index only · **Development guide:** [AGENTS.md](AGENTS.md)  
+**Requirements:** [Docs/REQUIREMENTS.md](Docs/REQUIREMENTS.md) (takes precedence) · **Spec:** [DESIGN.md](DESIGN.md) and [Docs/design/](Docs/design/) · **Development guide:** [AGENTS.md](AGENTS.md)  
 **Branch:** `main` · **License:** MIT · **Repo:** AnvilCrawler/banal  
-**Last updated:** 2027-01-01
+**Last updated:** 2027-01-02
 
-This plan says what works, what is missing, and the order in which to finish.
-Milestones M0–M17 are the original plan; phases P1–P8 are the remaining work.
+[Chapter 16](Docs/design/16-ImplementationPlan.md) is the plan: it defines every task,
+its acceptance criteria and its tests. This file only tracks where **this
+repository** stands against it. Milestone numbers here are chapter 16's.
 
-A box is ticked only when the feature works in the shipped programs
-(`banalRuntime`, `banalEditor`), not merely in a headless test.
+A milestone is done only when its chapter 16 acceptance criteria are met and its
+named tests pass on all three platforms.
 
 ## Where the project stands
 
-The foundations work: core, assets, ECS, scenes and prefabs, undo/redo, Lua
-sandboxing and hot reload, 110 agent commands, packaging, and Linux CI.
+The engine is being rebuilt to the spec from M0. The new tree (`Banal/`, `Editor/`,
+`Runtime/`, `Tools/`, `Tests/`) holds the build, the dependencies and the test
+harness, and no engine features yet.
 
-**It cannot yet make a playable game.** `banalRuntime` runs three frames, loads
-the packaged scene and exits. It has no window, renderer, physics, audio or
-scripts attached.
+`Legacy/` holds the engine it replaces. Its foundations work, but **it cannot make
+a playable game**: its runtime runs three frames and exits with no window, renderer,
+physics, audio or scripts attached. It keeps building, with its own CI workflow,
+until its parts are replaced. The two status tables below describe what can be
+ported from it.
 
-### Validation at `bf68926`
+### Validation of `Legacy/` at `bf68926`
 
 | Build | Result |
 |---|---|
@@ -52,127 +56,67 @@ scripts attached.
 | Export a distributable game | 🟡 Packages correctly; the game does not run |
 | Test scene covering every component and the whole script API | ❌ Missing |
 | Hazel code style | ❌ Code does not follow `.clang-format`; CI does not check |
-| `AGENTS.md` and skills | 🟡 Guide added; it describes the target repository. The 11 skills are missing |
+| `AGENTS.md` and skills | 🟡 Guide added; it describes the target repository. The skills are specified in chapter 15 but not written |
 | Windows, macOS and Linux | 🟡 Linux only in CI |
 
-## Original milestones, corrected
+## Milestone status
 
-| Milestone | Status | Correction |
+No milestone is complete. Chapter 13 requires 707 named tests and none exists under
+its required name yet, although many behaviours are tested under other names.
+
+| Milestone | Status | Already here | Main gaps |
+|---|---|---|---|
+| M0 Foundations | 🟡 | Everything except proof from CI; see below | Green CI on all three platforms |
+| M1 Core | 🟡 | Logging, JSON, reflection, app loop, pak | `Result`, windows and input, VFS, thread pool, file watcher, crash handler, glm |
+| M2 Vulkan/NVRHI | ❌ | Custom Vulkan device, GLSL shaders, golden tests, Lavapipe CI | NVRHI, HLSL with ShaderMake, real swapchain with resize, macOS go/no-go |
+| M3 ECS and scene | 🟡 | EnTT scenes, hierarchy, serialization | Spec component set and file format, fuzz corpus, runtime stage order |
+| M4 Assets | 🟡 | Handles, `.meta`, cache | Importers for textures, glTF, materials, fonts and audio; hot reload |
+| M5 Forward+ PBR | 🟡 | PBR pass, 8 lights, fixed camera | `RenderScene` from the ECS, clustered lights, textures, transparency |
+| M6 IBL | ❌ | — | All of it |
+| M7 Shadows | 🟡 | One directional map with PCF | Cascades, PCSS, spot and point shadows |
+| M8 Post-processing | 🟡 | Basic GTAO, bloom, ACES | Auto exposure, other tonemappers, FXAA, debug views |
+| M9 Editor | 🟡 | Commands, undo, play mode, a read-only window | Docking, viewport, gizmos, editable panels, projects, autosave |
+| M10 Agent control | 🟡 | 110 commands over MCP stdio | Spec command set, hosted server, `BanalCTL` subcommands, real screenshots |
+| M11 Scripting | 🟡 | Lua sandbox, watchdog, hot reload | Spec API and class model, input, test runner, FeatureTest project |
+| M12 Physics | ❌ | Stand-in: a floor at y=0 | Jolt and everything built on it |
+| M13 Audio | 🟡 | miniaudio engine, null-device tests | Real device in a program, Lua API |
+| M14 Prefabs and UI | 🟡 | Prefab files and propagation | Lua instantiation, spec overrides, text and UI |
+| M15 Export | 🟡 | Validate, pak, layouts, smoke test | A runtime that plays the game, cooking, icons, Dist strip check |
+| M16 Hardening | ❌ | — | All of it |
+| M17 Tetris by an agent | ❌ | — | All of it |
+
+### M0 in detail
+
+Verified on 2027-01-02, with no compiler warnings in first-party code:
+
+| Check | Windows (MSVC 14.51) | Ubuntu 24.04 (GCC 13) |
 |---|---|---|
-| M0 Setup, M1 Core, M2 Assets, M3 ECS | ✅ | Only text, JSON, prefab and raw binary importers exist (P6) |
-| M4 Renderer | 🟡 | Headless backends work; not NVRHI; does not draw ECS scenes (P2, P3) |
-| M5 Physics | ❌ | Was marked done. Jolt is not in the project (P5) |
-| M6 Audio | 🟡 | Tested on the null device only (P3) |
-| M7 Scripting | 🟡 | No input, physics, audio or prefab functions (P3, P5) |
-| M8 Editor | 🟡 | Command surface complete; UI is M14b |
-| M9 Agent control | 🟡 | 110 commands work over MCP stdio, but no program hosts the HTTP server `banalctl` needs; screenshots plot one dot per entity (P4) |
-| M10 Export | 🟡 | Packaging works; the exported runtime is a smoke test (P3) |
-| M11 Testing | 🟡 | No all-features scene (P3 onward) |
-| M12 Code style | ❌ | Was marked done. Not applied or enforced; `.gitattributes` missing (P1) |
-| M13 AGENTS.md + skills | 🟡 | Was marked done without either. The guide is now added; the skills do not exist (P1) |
-| M14–M17 Documents | 🟡 | Written; README, INDEX and DecisionsAndRationale are out of date (P1) |
+| `debug` and `release` build; unit tests (5) | ✅ | ✅ |
+| `dist` build and editor-symbol check | ✅ | ✅ |
+| `asan` build and unit tests | not applicable | ✅ |
+| Rebuild with downloads disabled | ✅ | not run |
+| `run_all_tests`: build, static checks, unit | ✅ | ✅ |
+| clang-tidy 18 | not run | ✅ |
 
-The old plan reused the numbers M12–M15 for follow-on work. They are M12b–M15b here:
+The GPU, editor, project and slow layers are skipped because no such tests exist yet.
 
-| Follow-on | Status | Left to do |
-|---|---|---|
-| M12b Lighting | 🟡 | Shadow, multi-light PBR, GTAO and HDR passes exist; the rest is P6 |
-| M13b Windowing | 🟡 | Swapchain is a headless one-frame test; no resize; runtime opens no window (P3) |
-| M14b Editor UI | 🟡 | One read-only window; no console or asset panels, no docking (P7) |
-| M15b Apple CI | ❌ | Workflow exists; no successful run yet (P8) |
+Not verified, and needed before M0 is complete:
 
-## Remaining work
+- macOS: nothing has been configured or built there.
+- The CI workflows, the CI image and the SDK install scripts have never run. The image must be
+  published first: push `Tools/ci/` changes to a `ci-image/**` branch.
+- Clang 18 as the compiler on Linux, which CI uses for its sanitizer job.
+- Branch protection on `main` (a repository setting for the owner).
 
-Do the phases in order. Each ends with all tests green on every CI platform,
-validation layers clean, and its features added to the all-features scene.
-
-### P1 — Groundwork
-- [x] Add `AGENTS.md`
-- [ ] Add the spec chapters under `Docs/design/`
-- [ ] Move the source to the `AGENTS.md` layout (`Banal/`, `Editor/`, `Runtime/`,
-      `Tools/`, `Tests/`, `Docs/`), with the matching program names
-- [ ] Reformat to Hazel style; check `.clang-format`; enforce it in CI
-- [ ] `CMakePresets.json`: debug, release, dist and asan, with warnings as errors
-- [ ] `Tools/`: `run_all_tests`, `check_includes`, `update_goldens`, `ci/versions.env`
-- [ ] Vulkan validation on in Debug, with any message failing the tests
-- [ ] Write the 11 skills in `.claude/skills/`, and `.gitattributes`
-- [ ] Replace the custom math types with glm
-- [ ] Add Windows CI
-- [ ] Bring README, INDEX, OpenQuestions, testing.md and DecisionsAndRationale up to date
-
-**Done when:** CI fails on a style violation, and a new agent can build, test and
-contribute using `AGENTS.md` alone, with its temporary note deleted.
-
-### P2 — NVRHI
-- [ ] Add NVRHI, pinned to a commit, with its Vulkan backend
-- [ ] Move the device, pipelines, bindings and existing passes onto it
-- [ ] Convert the GLSL shaders to HLSL, built with ShaderMake and DXC
-- [ ] Keep the null backend for headless tests
-
-**Done when:** existing goldens match within a documented tolerance and the custom
-Vulkan layer is gone.
-
-### P3 — Playable runtime
-- [ ] Window with swapchain, resize and a real game loop in `banalRuntime`
-- [ ] Draw ECS scenes through their own cameras, meshes, materials and lights
-- [ ] Keyboard, mouse and gamepad input, with Lua functions
-- [ ] Run scripts, physics and audio on a real device in the runtime
-- [ ] Lua functions for audio and for spawning prefabs
-- [ ] Sprites and text
-- [ ] Start the all-features test scene
-
-**Done when:** an exported game opens a window, responds to input, plays sound and
-runs until closed.
-
-### P4 — Tetris milestone
-- [ ] Host the agent server in `banalEditor`, including headless
-- [ ] Screenshots rendered by the real renderer
-- [ ] `BanalCTL` subcommands: start, stop, screenshot, logs, test and call
-- [ ] An AI agent builds, tests and exports Tetris using only the engine's tools
-
-**Done when:** the exported Tetris is playable and no step needed a human.
-
-### P5 — Physics
-- [ ] Jolt behind the existing physics interface, at a fixed 60 Hz
-- [ ] Box, sphere, capsule and mesh shapes; rotation, layers, joints and triggers
-- [ ] Contact events and the character controller
-- [ ] Lua functions for forces, velocity, queries and contacts
-
-**Done when:** stacking, joint, trigger and character tests pass deterministically.
-
-### P6 — Assets and rendering
-- [ ] Import glTF meshes, materials and textures, plus fonts
-- [ ] Texture maps in PBR materials, including normal maps
-- [ ] IBL from Poly Haven HDRIs
-- [ ] Cascaded soft shadows, spot lights and point-light shadows
-- [ ] Clustered lights (the limit is 8 today), auto exposure and FXAA
-
-**Done when:** a glTF scene lit by an HDRI matches its golden image.
-
-### P7 — Editor
-- [ ] Docked 3D viewport with move, rotate and scale gizmos
-- [ ] Editable inspector, hierarchy, console and asset browser
-- [ ] Play controls, and undo for every edit
-- [ ] Design tokens, icons and scaling (spec chapter 20)
-
-**Done when:** a person can build and export a small game in the editor.
-
-### P8 — Release
-- [ ] A successful macOS run with MoltenVK, and GPU test machines
-- [ ] Dist build without editor or agent server code; today it only disables asserts
-- [ ] Always include zstd; today it is used only if installed
-- [ ] Graphics tests fail, not pass, when no Vulkan driver is found
-- [ ] Code signing for exported games
-- [ ] All-features scene covers every component and the whole script API
-
-**Done when:** exported games run on clean Windows, macOS and Ubuntu 24+ machines.
+Known: under `asan`, `BanalTests --list-gpus` reports a 128-byte leak from inside the Vulkan loader
+when all of Ubuntu's Mesa drivers are installed. Each driver on its own is clean, and the tests are.
 
 ## Open decisions (owner)
 
 | Decision | Recommendation |
 |---|---|
-| The spec chapters that DESIGN.md and AGENTS.md cite are not in the repo | Add them under `Docs/design/`; until then REQUIREMENTS.md, DESIGN.md and AGENTS.md are the spec |
-| Q2–Q6 in `docs/OpenQuestions.md` | Defaults recorded there |
+| Line-coverage gate (80% line, 80% function, 40% branch) in today's CI | Keep it until chapter 13's feature-coverage gates replace it; the spec rejects line coverage (DR-TST-3) |
+| Chapter 17's open owner questions: Q2, Q4, Q7, Q14, Q15 | The defaults recorded there |
 
 ## Working rules
 
@@ -182,6 +126,9 @@ runs until closed.
 - Update this file in the same change that alters a status.
 
 ## Progress log
+
+Entries up to 2027-01-01 use this file's old milestone numbers, not chapter 16's, and
+record what was claimed at the time. Documents they name have since been removed.
 
 | Date | Milestone | Action |
 |------|-----------|--------|
@@ -205,8 +152,12 @@ runs until closed.
 | 2026-12-31 | Docs | ✅ `README.md` synchronized with the integrated M0–M11 status: null backend **14/14** ctest, **140 cases / 1679 assertions**; partial renderer/editor/export and platform-CI boundaries made explicit. |
 | 2027-01-01 | Review fixes | ✅ Watchdog escapes, export data loss, Windows build and invalid Vulkan usage fixed; the Lavapipe CI job passes. Commits 673df2d, ddc0515, bf68926. |
 | 2027-01-01 | Plan | Statuses corrected against REQUIREMENTS.md and the code; M5, M12 and M13 were wrongly marked done. Entries above record what was claimed at the time. |
+| 2027-01-02 | Spec | Chapters added under `docs/design/` and renamed to Banal. Removed the older Glossary, OpenQuestions, DecisionsAndRationale, testing and INDEX documents they replace. Plan re-based on chapter 16. |
+| 2027-01-02 | M0 | Rebuild started. Previous engine moved to `Legacy/`; project skeleton, presets, pinned dependencies, test harness, scripts, skills and CI workflows added. |
 
-## Development environment
+## Development environment (`Legacy/` only)
+
+For the new tree, see `AGENTS.md` sections 2 and 3. Run these from `Legacy/`.
 
 - Primary editable checkout: `/home/hermes/banal`.
 - Rootless build/test host: `open_terminal` worktree `~/banal-m11-testing`.

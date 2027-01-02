@@ -1,15 +1,133 @@
-# Based on the Hazel/LLVM style used by the spec (14-CodeStyle.md).
-BasedOnStyle: LLVM
 Language: Cpp
-IndentWidth: 8
-TabWidth: 8
-UseTab: ForIndentation
-ColumnLimit: 100
+Standard: c++20
+
+# Indentation: tabs (Hazel .editorconfig), width 4
+UseTab: ForContinuationAndIndentation
+IndentWidth: 4
+TabWidth: 4
+ContinuationIndentWidth: 4
+ConstructorInitializerIndentWidth: 4
+AccessModifierOffset: -4
+NamespaceIndentation: All
+IndentCaseLabels: true
+IndentCaseBlocks: false
+IndentGotoLabels: false
+IndentPPDirectives: None
+IndentWrappedFunctionNames: false
+IndentRequiresClause: true
+IndentExternBlock: NoIndent
+LambdaBodyIndentation: Signature
+
+# Braces: Allman
 BreakBeforeBraces: Allman
-AllowShortFunctionsOnASingleLine: Inline
-ShortNamespaceLines: 1
-SpaceBeforeCtorColon: true
+InsertBraces: false
+RemoveBracesLLVM: false
+
+# Line length and wrapping
+ColumnLimit: 140
+AlignAfterOpenBracket: DontAlign
+AllowAllArgumentsOnNextLine: true
+AllowAllParametersOfDeclarationOnNextLine: true
+BinPackArguments: true
+BinPackParameters: true
+BreakBeforeBinaryOperators: None
+BreakBeforeTernaryOperators: true
+BreakStringLiterals: false
+BreakConstructorInitializers: BeforeColon
+PackConstructorInitializers: CurrentLine
+BreakInheritanceList: BeforeColon
+AlwaysBreakTemplateDeclarations: Yes
+AlwaysBreakAfterReturnType: None
+PenaltyReturnTypeOnItsOwnLine: 1000
+RequiresClausePosition: OwnLine
+
+# Short forms
+AllowShortBlocksOnASingleLine: Empty
+AllowShortCaseLabelsOnASingleLine: false
+AllowShortEnumsOnASingleLine: true
+AllowShortFunctionsOnASingleLine: InlineOnly
+AllowShortIfStatementsOnASingleLine: WithoutElse
+AllowShortLambdasOnASingleLine: All
+AllowShortLoopsOnASingleLine: false
+
+# Alignment
+AlignArrayOfStructures: Left
+AlignConsecutiveAssignments: None
+AlignConsecutiveBitFields: None
+AlignConsecutiveDeclarations: None
+AlignConsecutiveMacros: None
+AlignEscapedNewlines: Left
+AlignOperands: DontAlign
+AlignTrailingComments:
+  Kind: Always
+  OverEmptyLines: 0
+
+# Pointers and references attach to the type
+DerivePointerAlignment: false
 PointerAlignment: Left
-FixupWindowsKeywords: true
-SortIncludes: true
-NamespaceAlignment: Inner
+ReferenceAlignment: Pointer
+QualifierAlignment: Leave
+
+# Spacing
+Cpp11BracedListStyle: false
+SpaceAfterCStyleCast: false
+SpaceAfterLogicalNot: false
+SpaceAfterTemplateKeyword: false
+SpaceAroundPointerQualifiers: Default
+SpaceBeforeAssignmentOperators: true
+SpaceBeforeCaseColon: false
+SpaceBeforeCpp11BracedList: false
+SpaceBeforeCtorInitializerColon: true
+SpaceBeforeInheritanceColon: true
+SpaceBeforeParens: ControlStatements
+SpaceBeforeRangeBasedForLoopColon: true
+SpaceBeforeSquareBrackets: false
+SpaceInEmptyBlock: false
+SpacesBeforeTrailingComments: 1
+SpacesInAngles: Never
+SpacesInContainerLiterals: false
+SpacesInLineCommentPrefix:
+  Minimum: 1
+  Maximum: -1
+SpacesInParens: Never
+SpacesInSquareBrackets: false
+
+# Blank lines
+EmptyLineAfterAccessModifier: Never
+EmptyLineBeforeAccessModifier: LogicalBlock
+KeepEmptyLinesAtTheStartOfBlocks: false
+MaxEmptyLinesToKeep: 1
+SeparateDefinitionBlocks: Leave
+
+# Namespaces and comments
+FixNamespaceComments: false
+CompactNamespaces: false
+ReflowComments: false
+
+# Includes
+SortIncludes: CaseSensitive
+IncludeBlocks: Regroup
+IncludeIsMainRegex: '(Tests)?$'
+IncludeCategories:
+  # These two must precede the headers that depend on them; SortPriority keeps them in the third-party block.
+  - Regex: '^<(windows|Jolt/Jolt)\.h>$'
+    Priority: 3
+    SortPriority: 2
+  - Regex: '^"bspch\.h"$'
+    Priority: -1
+  - Regex: '^"(Banal|Editor|Runtime|Testing|BanalCTL)/'
+    Priority: 2
+  - Regex: '^"'
+    Priority: 2
+  - Regex: '^<(glm|nvrhi|entt|Jolt|sol|spdlog|fmt|nlohmann|GLFW|imgui|ImGuizmo|httplib|miniaudio|cgltf|stb_|tinyexr|zstd|meshoptimizer|mikktspace|doctest|vulkan|tracy|nfd|lua)'
+    Priority: 3
+  - Regex: '^<.*\.h>$'
+    Priority: 3
+  - Regex: '^<'
+    Priority: 4
+SortUsingDeclarations: LexicographicNumeric
+
+# Misc
+InsertNewlineAtEOF: true
+KeepEmptyLinesAtEOF: false
+LineEnding: LF

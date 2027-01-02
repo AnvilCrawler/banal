@@ -1,120 +1,334 @@
+# The jobs and their steps are specified in Docs/design/13-Testing.md section 13.8.2.
 name: CI
 
 on:
   push:
-    branches:
-      - main
-      - "feat/**"
+    branches: [main]
   pull_request:
-    branches:
-      - main
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
+env:
+  # Must equal Tools/ci/versions.env.
+  CMAKE_VERSION: 3.31.6
+  NINJA_VERSION: 1.13.2
+  CCACHE_DIR: ${{ github.workspace }}/.ccache
+  CCACHE_BASEDIR: ${{ github.workspace }}
+  CCACHE_NOHASHDIR: "true"
+  CCACHE_MAXSIZE: 500M
+  CCACHE_COMPRESS: "true"
+
 jobs:
-  build-test:
-    name: Build and test (null backend)
-    runs-on: ubuntu-latest
+  format:
+    runs-on: ubuntu-24.04
+    container: ghcr.io/anvilcrawler/engine-ci:2027.01.1
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+      - name: Trust the checkout
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: clang-format
+        run: git ls-files -z -- 'Banal/*.h' 'Banal/*.cpp' 'Editor/*.h' 'Editor/*.cpp' 'Runtime/*.h' 'Runtime/*.cpp' 'Tools/BanalCTL/*.h' 'Tools/BanalCTL/*.cpp' 'Tests/*.h' 'Tests/*.cpp' ':!Tests/Data' | xargs -0 clang-format-18 --dry-run --Werror
+      - name: Include boundary and banned patterns
+        run: python3 Tools/check_includes.py
+      - name: Shader permutations
+        if: hashFiles('Tools/check_shader_permutations.py') != ''
+        run: python3 Tools/check_shader_permutations.py
 
-      - name: Install dependencies
+  linux-gcc:
+    runs-on: ubuntu-24.04
+    container: ghcr.io/anvilcrawler/engine-ci:2027.01.1
+    needs: format
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependency cache
+        uses: actions/cache@v4
+        with:
+          path: build/_deps
+          key: deps-linux-gcc-${{ hashFiles('cmake/Dependencies.cmake') }}
+      - name: Restore the compiler cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .ccache
+          key: ccache-linux-gcc-${{ github.sha }}
+          restore-keys: ccache-linux-gcc-
+      - name: Set up ccache
         run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential cmake ninja-build glslang-tools libglfw3-dev
-
-      - name: Configure
-        # Windowing ON (null backend): the M13 window tests compile and run
-        # headlessly on the GLFW null platform, so CI can never silently
-        # exclude them again.
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DBS_RENDERER_VULKAN=OFF -DBS_RENDERER_WINDOWING=ON
-
-      - name: Build
-        run: cmake --build build -j "$(nproc)"
-
-      - name: Run all tests
-        run: ctest --test-dir build --output-on-failure
-
-      - name: Run windowing suite explicitly
-        run: ctest --test-dir build -R '^windowing$' --output-on-failure
-
-      - name: Run end-to-end feature suite
-        run: ctest --test-dir build -R '^feature$' --output-on-failure
-
-      - name: Run renderer suite
-        run: ctest --test-dir build -R '^renderer$' --output-on-failure
-
-      - name: Verify runtime does not link editor code
-        run: |
-          nm build/bin/banalRuntime | tee /tmp/banal-runtime.symbols
-          if grep -Eiq '[^A-Za-z]editor[^A-Za-z]|banal::editor' /tmp/banal-runtime.symbols; then
-            echo "banalRuntime references editor symbols"
-            exit 1
+          mkdir -p .ccache
+          (apt-get update && apt-get install -y ccache) >/dev/null || echo "ccache is unavailable; building without it"
+          launcher="$(command -v ccache || true)"
+          if [ -n "$launcher" ]; then
+            echo "BS_LAUNCHER_ARGS=-DCMAKE_C_COMPILER_LAUNCHER=$launcher -DCMAKE_CXX_COMPILER_LAUNCHER=$launcher" >> "$GITHUB_ENV"
           fi
-
-  coverage:
-    name: Coverage gates
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Install dependencies
+      - name: Configure and build
         run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential cmake ninja-build python3 glslang-tools
-
-      - name: Run coverage gates
-        run: ./scripts/coverage.sh build-coverage
-
-  vulkan-lavapipe:
-    name: Vulkan + windowing (Lavapipe)
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Install dependencies
+          cmake --preset ci-linux-gcc $BS_LAUNCHER_ARGS
+          cmake --build --preset ci-linux-gcc
+      - name: Save the compiler cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: .ccache
+          key: ccache-linux-gcc-${{ github.sha }}
+      - name: Vulkan environment
         run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential cmake ninja-build glslang-tools \
-            libvulkan-dev mesa-vulkan-drivers libglfw3-dev xvfb
-
-      - name: Start Xvfb (GLFW windows need a display)
+          vulkaninfo --summary || true
+          ls /usr/share/vulkan/icd.d "$VK_ADD_LAYER_PATH" || true
+          ldd build/ci-linux-gcc/bin/BanalTests | grep -i vulkan || true
+      - name: Test labels
+        run: python3 Tools/ci/check_test_labels.py build/ci-linux-gcc
+      - name: Unit tests
+        run: xvfb-run -a ctest --test-dir build/ci-linux-gcc -L Unit -j 4 --output-on-failure
+      - name: Gpu tests
+        run: ctest --test-dir build/ci-linux-gcc -L Gpu --output-on-failure
+      - name: Editor tests
+        run: ctest --test-dir build/ci-linux-gcc -L Editor -j 4 --output-on-failure
+      - name: FeatureTest
+        if: hashFiles('Tests/Projects/FeatureTest/FeatureTest.bsproj') != ''
+        run: build/ci-linux-gcc/bin/BanalEditor --headless --project Tests/Projects/FeatureTest/FeatureTest.bsproj --run-tests --coverage --test-report build/ci-linux-gcc/test-results/junit-featuretest.xml --coverage-report build/ci-linux-gcc/test-results/script-coverage.json
+      - name: Dist runtime and symbol check
         run: |
-          Xvfb :99 -screen 0 1280x720x24 &
-          echo "DISPLAY=:99" >> "$GITHUB_ENV"
-
-      - name: Select the Lavapipe driver
-        # The manifest is lvp_icd.x86_64.json or lvp_icd.json depending on the
-        # Mesa version. A wrong path means no Vulkan driver at all, so fail here.
-        run: |
-          icd="$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' | head -n 1)"
-          if [ -z "$icd" ]; then
-            echo "::error::No Lavapipe driver manifest in /usr/share/vulkan/icd.d"
-            exit 1
-          fi
-          echo "VK_ICD_FILENAMES=$icd" >> "$GITHUB_ENV"
-          echo "VK_DRIVER_FILES=$icd" >> "$GITHUB_ENV"
-
-      - name: Configure (Vulkan + windowing + ImGui, CPU driver)
-        run: >
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
-          -DBS_RENDERER_VULKAN=ON -DBS_RENDERER_WINDOWING=ON -DBS_EDITOR_IMGUI=ON
-
-      - name: Build
-        run: cmake --build build -j "$(nproc)"
-
-      - name: Run all tests
-        run: ctest --test-dir build --output-on-failure
-
-      - name: Upload test log on failure
+          cmake --preset dist $BS_LAUNCHER_ARGS
+          cmake --build --preset dist --target BanalRuntime
+          python3 Tools/check_dist_symbols.py build/dist/bin/BanalRuntime.map
+      - name: Slow tests
+        run: ctest --test-dir build/ci-linux-gcc -L Slow --output-on-failure
+      - name: Show test failures
+        if: failure()
+        run: python3 Tools/ci/show_test_failures.py build/ci-linux-gcc/test-results
+      - name: Upload test output
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: ctest-log
-          path: build/Testing/Temporary/LastTest.log
+          name: test-output-linux-gcc
+          path: build/ci-linux-gcc/test-results/
+          retention-days: 14
 
+  linux-clang-asan:
+    runs-on: ubuntu-24.04
+    container: ghcr.io/anvilcrawler/engine-ci:2027.01.1
+    needs: format
+    steps:
+      - uses: actions/checkout@v4
+      - name: Leak suppressions
+        run: echo "LSAN_OPTIONS=suppressions=$PWD/Tools/ci/asan-suppressions.txt" >> "$GITHUB_ENV"
+      - name: Dependency cache
+        uses: actions/cache@v4
+        with:
+          path: build/_deps
+          key: deps-linux-clang-${{ hashFiles('cmake/Dependencies.cmake') }}
+      - name: Restore the compiler cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .ccache
+          key: ccache-linux-clang-asan-${{ github.sha }}
+          restore-keys: ccache-linux-clang-asan-
+      - name: Set up ccache
+        run: |
+          mkdir -p .ccache
+          (apt-get update && apt-get install -y ccache) >/dev/null || echo "ccache is unavailable; building without it"
+          launcher="$(command -v ccache || true)"
+          if [ -n "$launcher" ]; then
+            echo "BS_LAUNCHER_ARGS=-DCMAKE_C_COMPILER_LAUNCHER=$launcher -DCMAKE_CXX_COMPILER_LAUNCHER=$launcher" >> "$GITHUB_ENV"
+          fi
+      - name: Configure and build
+        run: |
+          cmake --preset ci-linux-clang $BS_LAUNCHER_ARGS
+          cmake --build --preset ci-linux-clang
+      - name: Save the compiler cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: .ccache
+          key: ccache-linux-clang-asan-${{ github.sha }}
+      - name: Unit and Editor tests
+        env:
+          ASAN_OPTIONS: detect_leaks=1:abort_on_error=1:strict_string_checks=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: |
+          # A preloaded driver is never unloaded, so LeakSanitizer can still attribute its memory (13.8.2).
+          manifest="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -n 1)"
+          driver="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["ICD"]["library_path"])' "$manifest")"
+          export LD_PRELOAD="$driver"
+          ctest --test-dir build/ci-linux-clang -L "Unit|Editor" -j 4 --output-on-failure
+      - name: Show test failures
+        if: failure()
+        run: python3 Tools/ci/show_test_failures.py build/ci-linux-clang/test-results
+      - name: Upload test output
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-output-linux-clang-asan
+          path: build/ci-linux-clang/test-results/
+          retention-days: 14
+
+  linux-clang-tidy:
+    runs-on: ubuntu-24.04
+    container: ghcr.io/anvilcrawler/engine-ci:2027.01.1
+    needs: format
+    if: github.event_name == 'pull_request'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Dependency cache
+        uses: actions/cache@v4
+        with:
+          path: build/_deps
+          key: deps-linux-clang-${{ hashFiles('cmake/Dependencies.cmake') }}
+      - name: Configure
+        run: |
+          cmake --preset ci-linux-clang
+          # clang-tidy reads the precompiled header named in compile_commands.json.
+          cmake --build --preset ci-linux-clang --target Banal
+      - name: clang-tidy on changed files
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git diff --name-only -z --diff-filter=d "${{ github.event.pull_request.base.sha }}...HEAD" -- 'Banal/*.cpp' 'Editor/*.cpp' 'Runtime/*.cpp' 'Tools/BanalCTL/*.cpp' \
+            | xargs -0 -r clang-tidy-18 -p build/ci-linux-clang --warnings-as-errors='*'
+
+  windows:
+    runs-on: windows-2022
+    needs: format
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: CMake and Ninja
+        run: pip install "cmake==$env:CMAKE_VERSION" "ninja==$env:NINJA_VERSION"
+      - name: Vulkan SDK
+        run: ./Tools/ci/install_vulkan_sdk.ps1
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Dependency cache
+        uses: actions/cache@v4
+        with:
+          path: build/_deps
+          key: deps-windows-${{ hashFiles('cmake/Dependencies.cmake') }}
+      - name: Restore the compiler cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .ccache
+          key: ccache-windows-${{ github.sha }}
+          restore-keys: ccache-windows-
+      - name: Set up ccache
+        run: |
+          New-Item -ItemType Directory -Force .ccache | Out-Null
+          choco install ccache -y --no-progress | Out-Null
+          $global:LASTEXITCODE = 0
+          $ccache = (Get-Command ccache -ErrorAction SilentlyContinue).Source -replace '\\', '/'
+          if ($ccache) { "BS_LAUNCHER_ARGS=-DCMAKE_C_COMPILER_LAUNCHER=$ccache;-DCMAKE_CXX_COMPILER_LAUNCHER=$ccache" >> $env:GITHUB_ENV }
+      - name: Configure and build
+        run: |
+          $launcher = if ($env:BS_LAUNCHER_ARGS) { $env:BS_LAUNCHER_ARGS -split ';' } else { @() }
+          cmake --preset ci-windows @launcher 2>&1 | Tee-Object build-configure.log
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          cmake --build --preset ci-windows 2>&1 | Tee-Object build.log
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: Save the compiler cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: .ccache
+          key: ccache-windows-${{ github.sha }}
+      - name: Unit tests
+        run: ctest --test-dir build/ci-windows -L Unit -j 4 --output-on-failure
+      - name: Dist runtime and symbol check
+        run: |
+          cmake --preset dist 2>&1 | Tee-Object dist-configure.log
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          cmake --build --preset dist --target BanalRuntime 2>&1 | Tee-Object dist-build.log
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          python Tools/check_dist_symbols.py build/dist/bin/BanalRuntime.map 2>&1 | Tee-Object dist-symbols.log
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: Show test failures
+        if: failure()
+        run: python Tools/ci/show_test_failures.py build/ci-windows/test-results
+      - name: Show build errors
+        if: failure()
+        run: python Tools/ci/show_build_errors.py .
+      - name: Upload test output
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-output-windows
+          path: build/ci-windows/test-results/
+          retention-days: 14
+
+  macos:
+    runs-on: macos-26
+    needs: format
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: CMake and Ninja
+        run: pip install "cmake==$CMAKE_VERSION" "ninja==$NINJA_VERSION"
+      - name: Vulkan SDK
+        run: Tools/ci/install_vulkan_sdk.sh
+      - name: Dependency cache
+        uses: actions/cache@v4
+        with:
+          path: build/_deps
+          key: deps-macos-${{ hashFiles('cmake/Dependencies.cmake') }}
+      - name: Restore the compiler cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .ccache
+          key: ccache-macos-${{ github.sha }}
+          restore-keys: ccache-macos-
+      - name: Set up ccache
+        run: |
+          mkdir -p .ccache
+          brew install ccache || echo "ccache is unavailable; building without it"
+          launcher="$(command -v ccache || true)"
+          if [ -n "$launcher" ]; then
+            echo "BS_LAUNCHER_ARGS=-DCMAKE_C_COMPILER_LAUNCHER=$launcher -DCMAKE_CXX_COMPILER_LAUNCHER=$launcher" >> "$GITHUB_ENV"
+          fi
+      - name: Configure and build
+        run: |
+          set -o pipefail
+          cmake --preset ci-macos $BS_LAUNCHER_ARGS 2>&1 | tee build-configure.log
+          cmake --build --preset ci-macos 2>&1 | tee build.log
+      - name: Save the compiler cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: .ccache
+          key: ccache-macos-${{ github.sha }}
+      - name: Unit tests
+        run: ctest --test-dir build/ci-macos -L Unit -j 4 --output-on-failure
+      - name: Gpu tests
+        run: |
+          if build/ci-macos/bin/BanalTests --list-gpus | grep -q '^0:'; then
+            # Strict golden images are only compared on lavapipe.
+            ctest --test-dir build/ci-macos -L Gpu -E golden --output-on-failure
+          else
+            echo "::notice::No Vulkan device on this runner; Gpu tests were skipped"
+          fi
+      - name: Dist runtime and symbol check
+        run: |
+          set -o pipefail
+          cmake --preset dist 2>&1 | tee dist-configure.log
+          cmake --build --preset dist --target BanalRuntime 2>&1 | tee dist-build.log
+          python3 Tools/check_dist_symbols.py build/dist/bin/BanalRuntime.map 2>&1 | tee dist-symbols.log
+      - name: Show test failures
+        if: failure()
+        run: python3 Tools/ci/show_test_failures.py build/ci-macos/test-results
+      - name: Show build errors
+        if: failure()
+        run: python3 Tools/ci/show_build_errors.py .
+      - name: Upload test output
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-output-macos
+          path: build/ci-macos/test-results/
+          retention-days: 14
