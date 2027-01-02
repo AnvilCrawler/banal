@@ -17,6 +17,7 @@
 
 #include <banal/editor/EditorSelection.hpp>
 
+#include <deque>
 #include <memory>
 #include <string>
 #include <utility>
@@ -72,33 +73,32 @@ public:
     // handle. Every other command that recorded the old handle would silently
     // operate on a dead one — worst of all, undoing the original create then
     // misses the revived entity and leaves it in the scene. The command that
-    // performs the revival records the (from, to) pair via
-    // RecordIdentityRemap(); EditorHistory drains it and calls RemapEntity on
+    // performs the revival records the (from, to) pairs via
+    // RecordIdentityRemap(); EditorHistory drains them and calls RemapEntity on
     // every command on both stacks so all recorded handles stay current.
+    // The queue holds many pairs because one command can revive a whole
+    // subtree (round 4 review: a single slot let the child's pair overwrite
+    // the parent's, so the parent's create step kept a dead handle).
     virtual void RemapEntity(ecs::Entity from, ecs::Entity to) { (void)from; (void)to; }
     virtual bool TakeIdentityRemap(ecs::Entity* outFrom, ecs::Entity* outTo) {
-        if (!m_hasIdentityRemap) {
+        if (m_identityRemaps.empty()) {
             return false;
         }
-        *outFrom = m_identityRemapFrom;
-        *outTo = m_identityRemapTo;
-        m_hasIdentityRemap = false;
+        *outFrom = m_identityRemaps.front().first;
+        *outTo = m_identityRemaps.front().second;
+        m_identityRemaps.pop_front();
         return true;
     }
 
 protected:
     void SetError(CommandError error) { m_error = error; }
     void RecordIdentityRemap(ecs::Entity from, ecs::Entity to) {
-        m_identityRemapFrom = from;
-        m_identityRemapTo = to;
-        m_hasIdentityRemap = true;
+        m_identityRemaps.emplace_back(from, to);
     }
     CommandError m_error = CommandError::None;
 
 private:
-    ecs::Entity m_identityRemapFrom;
-    ecs::Entity m_identityRemapTo;
-    bool m_hasIdentityRemap = false;
+    std::deque<std::pair<ecs::Entity, ecs::Entity>> m_identityRemaps;
 };
 
 // ===========================================================================
@@ -262,6 +262,10 @@ public:
             SetError(CommandError::EntityNotFound);
             return m_error;
         }
+        // Snapshot the whole subtree's handles before they die: the undo
+        // revives every one of them under a new handle.
+        m_oldHandles.clear();
+        CollectSubtree(m_entity, m_oldHandles);
         m_scene.DestroyEntityImmediate(m_entity);
         return m_error;
     }
@@ -271,18 +275,29 @@ public:
             SetError(CommandError::Unknown);
             return m_error;
         }
-        const ecs::Entity previous = m_entity;
         ecs::Entity recreated = ecs::SceneSerializer::ApplyNode(m_scene, m_node, m_parent, nullptr);
         if (!recreated.IsValid()) {
             SetError(CommandError::Unknown);
             return m_error;
         }
         m_entity = recreated;
-        // The revived entity carries a new handle; everyone still holding the
-        // destroyed one (the original create command, field edits, ...) has to
-        // be redirected or undo/redo silently operates on dead handles.
-        if (previous.IsValid() && !(recreated == previous)) {
-            RecordIdentityRemap(previous, recreated);
+        // Every revived entity carries a new handle; anyone still holding a
+        // destroyed one (the create commands of the subtree, field edits on
+        // any member, ...) has to be redirected or undo/redo silently
+        // operates on dead handles. Round 4 review: only the ROOT was
+        // remapped, so commands touching a CHILD kept its dead handle -
+        // undoing the child's create "succeeded" while doing nothing and
+        // the revived child stayed in the scene forever.
+        // ApplyNode restores children in serialization (insertion) order, so
+        // two preorder walks line the entities up pairwise.
+        std::vector<ecs::Entity> revived;
+        CollectSubtree(recreated, revived);
+        const size_t paired = m_oldHandles.size() < revived.size() ? m_oldHandles.size()
+                                                                   : revived.size();
+        for (size_t i = 0; i < paired; ++i) {
+            if (!(m_oldHandles[i] == revived[i])) {
+                RecordIdentityRemap(m_oldHandles[i], revived[i]);
+            }
         }
         return m_error;
     }
@@ -297,10 +312,20 @@ public:
     }
 
 private:
+    // Preorder: root first, then each child subtree in insertion order -
+    // matching how the serializer walks the hierarchy.
+    void CollectSubtree(ecs::Entity entity, std::vector<ecs::Entity>& out) const {
+        out.push_back(entity);
+        for (ecs::Entity child : m_scene.GetChildren(entity)) {
+            CollectSubtree(child, out);
+        }
+    }
+
     ecs::Scene& m_scene;
     ecs::Entity m_entity;
     ecs::Entity m_parent;
     banal::Json m_node;
+    std::vector<ecs::Entity> m_oldHandles;
 };
 
 // Rename an entity (its Name component). Undo restores the previous name.

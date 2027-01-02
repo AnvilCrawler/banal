@@ -90,6 +90,45 @@ BS_TEST_CASE(EditorUndoCrashFix) {
     BS_CHECK_EQ(sc.GetEntities().size(), 0u);
 }
 
+BS_TEST_CASE(UndoOfChildCreateAfterParentRevivalIsEmptyScene) {
+    // External review round 4: after deleting a parent and restoring it, the
+    // child's create step reported success while doing nothing - only the
+    // parent's handle was remapped after the revival, so everything still
+    // referencing the child held a dead handle. Undoing the whole history
+    // left the revived child in the scene.
+    auto scene = banal::Ref<banal::ecs::Scene>::Create("Test");
+    banal::editor::EditorCommandSurface surface(scene);
+    banal::ecs::Scene& sc = *scene;
+    auto err = surface.CreateEntity("Parent");
+    BS_CHECK(err == banal::editor::CommandError::None);
+    banal::ecs::Entity parent = sc.GetEntities()[0];
+    err = surface.CreateEntity("Child");
+    BS_CHECK(err == banal::editor::CommandError::None);
+    banal::ecs::Entity child = sc.GetEntities()[1];
+    err = surface.SetParent(child, parent);
+    BS_CHECK(err == banal::editor::CommandError::None);
+    err = surface.DestroyEntity(parent);
+    BS_CHECK(err == banal::editor::CommandError::None);
+    BS_CHECK(!sc.IsAlive(parent));
+    BS_CHECK(!sc.IsAlive(child));
+
+    // Undo the destroy: parent and child return under fresh handles.
+    err = surface.Undo();
+    BS_CHECK(err == banal::editor::CommandError::None);
+    BS_CHECK_EQ(sc.GetEntities().size(), 2u);
+
+    // Undo the child's parent edit, then the child's create: the child must
+    // actually leave the scene, not just report success.
+    err = surface.Undo();
+    BS_CHECK(err == banal::editor::CommandError::None);
+    err = surface.Undo();
+    BS_CHECK(err == banal::editor::CommandError::None);
+    BS_CHECK_EQ(sc.GetEntities().size(), 1u);
+    // Undo the parent's create: scene fully empty.
+    err = surface.Undo();
+    BS_CHECK(err == banal::editor::CommandError::None);
+    BS_CHECK_EQ(sc.GetEntities().size(), 0u);
+}
 BS_TEST_CASE(NonFiniteWordsAsEntityNamesSurviveSaveLoad) {
     // The non-finite JSON tokens ("inf", "-inf", "nan") must not eat entity
     // names: a string stays a string. Regression for the fix that moved the
