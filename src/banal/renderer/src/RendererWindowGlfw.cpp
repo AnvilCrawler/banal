@@ -22,9 +22,13 @@ bool InitGlfw(bool nullPlatform) {
         ++g_glfwRefs;
         return true;
     }
+#ifdef GLFW_PLATFORM
     if (nullPlatform) {
         glfwInitHint(GLFW_PLATFORM, GLFW_PLATFORM_NULL);
     }
+#else
+    (void)nullPlatform;  // GLFW_PLATFORM hint needs GLFW 3.4.
+#endif
     if (glfwInit() != GLFW_TRUE) {
         return false;
     }

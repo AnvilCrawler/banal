@@ -339,9 +339,11 @@ void VulkanResource::Initialize() {
     info.tiling = VK_IMAGE_TILING_OPTIMAL;
     info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     info.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
-                 VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+                 VK_IMAGE_USAGE_SAMPLED_BIT;
     if (IsDepthFormat(m_desc.format)) {
         info.usage |= VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+    } else {
+        info.usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
     }
     CheckVk("vkCreateImage", vkCreateImage(m_device->GetVkDevice(), &info, nullptr, &m_image));
 
@@ -541,7 +543,9 @@ private:
     void EnsureRenderPass();
     void EndActivePass();
     void BindDrawState();
+    void PrepareLightingResources();
     void UpdateLightingDescriptors();
+    void DestroyFramebuffers();
 
     VulkanDevice* m_device;
     VkCommandBuffer m_cmd = VK_NULL_HANDLE;
@@ -570,6 +574,7 @@ private:
     std::vector<u8> m_pushExtras;
     bool m_hasPushExtras = false;
     VkDescriptorSet m_lightingSet = VK_NULL_HANDLE;
+    bool m_lightingDirty = true;   // bindings changed since m_lightingSet was written
 
     // Render-pass + readback bookkeeping. The render pass is device-cached and
     // borrowed; the framebuffer is owned (and destroyed) by this command buffer.
@@ -582,21 +587,30 @@ private:
     std::vector<VulkanResource*> m_readbackTargets;
     VkRenderPass m_renderPass = VK_NULL_HANDLE;
     VkFramebuffer m_framebuffer = VK_NULL_HANDLE;
+    // Framebuffers of earlier passes: the recording command buffer still refers
+    // to them, so they are destroyed only once the queue is idle.
+    std::vector<VkFramebuffer> m_retiredFramebuffers;
     bool m_renderPassActive = false;
 };
 
 VulkanCommandBuffer::VulkanCommandBuffer(VulkanDevice* device) : m_device(device) {}
 
+void VulkanCommandBuffer::DestroyFramebuffers() {
+    if (m_framebuffer != VK_NULL_HANDLE) m_retiredFramebuffers.push_back(m_framebuffer);
+    m_framebuffer = VK_NULL_HANDLE;
+    for (VkFramebuffer framebuffer : m_retiredFramebuffers) {
+        vkDestroyFramebuffer(m_device->GetVkDevice(), framebuffer, nullptr);
+    }
+    m_retiredFramebuffers.clear();
+}
+
 VulkanCommandBuffer::~VulkanCommandBuffer() {
     if (m_device != nullptr && m_device->GetVkDevice() != VK_NULL_HANDLE) {
-        if (m_framebuffer != VK_NULL_HANDLE) {
-            vkDestroyFramebuffer(m_device->GetVkDevice(), m_framebuffer, nullptr);
-            m_framebuffer = VK_NULL_HANDLE;
-        }
         if (m_cmd != VK_NULL_HANDLE) {
             vkFreeCommandBuffers(m_device->GetVkDevice(), m_device->GetCommandPool(), 1, &m_cmd);
             m_cmd = VK_NULL_HANDLE;
         }
+        DestroyFramebuffers();
     }
 }
 
@@ -624,6 +638,7 @@ void VulkanCommandBuffer::EnsureRecording() {
 
 void VulkanCommandBuffer::Begin() {
     if (m_bad) return;
+    EndActivePass();   // a recording already in progress is kept
     m_draws = 0;
     m_drawCount = 0;
     m_dispatches = 0;
@@ -648,10 +663,10 @@ void VulkanCommandBuffer::Begin() {
     m_renderPassDepth = nullptr;
     m_readbackTargets.clear();
     m_renderPass = VK_NULL_HANDLE;
-    if (m_framebuffer != VK_NULL_HANDLE) {
-        vkDestroyFramebuffer(m_device->GetVkDevice(), m_framebuffer, nullptr);
-        m_framebuffer = VK_NULL_HANDLE;
-    }   // framebuffers are rebuilt per pass in EnsureRenderPass
+    // Framebuffers are rebuilt per pass in EnsureRenderPass.
+    if (m_cmd == VK_NULL_HANDLE) DestroyFramebuffers();
+    m_lightingSet = VK_NULL_HANDLE;
+    m_lightingDirty = true;
     m_renderPassActive = false;
     EnsureRecording();
 }
@@ -701,11 +716,17 @@ void VulkanCommandBuffer::SetMaterialDescriptor(const MaterialDescriptor& materi
 }
 
 void VulkanCommandBuffer::BindStorageBuffer(u32 slot, IBuffer* buffer) {
-    if (slot == 1u) m_storageBuffer = static_cast<VulkanBuffer*>(buffer);
+    auto* storage = static_cast<VulkanBuffer*>(buffer);
+    if (slot != 1u || m_storageBuffer == storage) return;
+    m_storageBuffer = storage;
+    m_lightingDirty = true;
 }
 
 void VulkanCommandBuffer::BindShaderResource(u32 slot, IResourceView* view) {
-    if (slot < 4u) m_shaderResources[slot] = static_cast<VulkanResourceView*>(view);
+    auto* resource = static_cast<VulkanResourceView*>(view);
+    if (slot >= 4u || m_shaderResources[slot] == resource) return;
+    m_shaderResources[slot] = resource;
+    m_lightingDirty = true;
 }
 
 void VulkanCommandBuffer::SetPushConstantData(const void* data, u32 size) {
@@ -764,14 +785,17 @@ void VulkanCommandBuffer::BindDrawState() {
                        0, static_cast<u32>(mat.size()), mat.data());
 }
 
-// Transition every bound shader resource to SHADER_READ_ONLY, barrier the light
-// SSBO, then write and bind descriptor set 0 for this draw.
-void VulkanCommandBuffer::UpdateLightingDescriptors() {
-    if (m_lightingSet == VK_NULL_HANDLE) m_lightingSet = m_device->AllocLightingSet();
+// Transition every bound shader resource to its read-only layout. Barriers are
+// not allowed inside a render pass, so this runs before the draw's pass begins
+// and closes an open one first (the passes LOAD, so reopening keeps the image).
+void VulkanCommandBuffer::PrepareLightingResources() {
+    if (!m_pipeline->GetDesc().lighting) return;
     for (VulkanResourceView* view : m_shaderResources) {
         if (view == nullptr) continue;
         auto* resource = static_cast<VulkanResource*>(view->GetResource());
         if (resource == nullptr) continue;
+        // An attachment of this draw cannot be sampled by it.
+        if (resource == m_currentColorAttachment || resource == m_currentDepthAttachment) continue;
 
         // The attachment was just written by the pass that ended, so the source
         // stage/access follows its previous layout; depth images must go to
@@ -781,6 +805,7 @@ void VulkanCommandBuffer::UpdateLightingDescriptors() {
         const VkImageLayout target = depth ? VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL
                                            : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         if (resource->GetLayout() == target) continue;
+        EndActivePass();   // also updates the tracked layouts read below
 
         VkPipelineStageFlags srcStage = VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT;
         VkAccessFlags srcAccess = 0;
@@ -808,16 +833,21 @@ void VulkanCommandBuffer::UpdateLightingDescriptors() {
                                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
         resource->SetLayout(target);
     }
+}
 
-    if (m_storageBuffer != nullptr) {
-        VkBufferMemoryBarrier barrier{};
-        barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
-        barrier.srcAccessMask = VK_ACCESS_HOST_WRITE_BIT;
-        barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-        barrier.buffer = m_storageBuffer->GetBuffer();
-        barrier.size = VK_WHOLE_SIZE;
-        vkCmdPipelineBarrier(m_cmd, VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                             0, 0, nullptr, 1, &barrier, 0, nullptr);
+// Bind descriptor set 0 for this draw. A set must not be rewritten once it is
+// bound, so changed bindings get a new one. The light SSBO needs no barrier:
+// host writes made before vkQueueSubmit are visible to the device.
+void VulkanCommandBuffer::UpdateLightingDescriptors() {
+    if (m_lightingSet != VK_NULL_HANDLE && !m_lightingDirty) {
+        vkCmdBindDescriptorSets(m_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_pipeline->GetLayout(),
+                                0, 1, &m_lightingSet, 0, nullptr);
+        return;
+    }
+    m_lightingSet = m_device->AllocLightingSet();
+    if (m_lightingSet == VK_NULL_HANDLE) {
+        m_bad = true;
+        return;
     }
 
     VkDescriptorImageInfo imageInfos[4]{};
@@ -862,6 +892,7 @@ void VulkanCommandBuffer::UpdateLightingDescriptors() {
         ++writeCount;
     }
     vkUpdateDescriptorSets(m_device->GetVkDevice(), writeCount, writes, 0, nullptr);
+    m_lightingDirty = false;
 
     vkCmdBindDescriptorSets(m_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_pipeline->GetLayout(),
                             0, 1, &m_lightingSet, 0, nullptr);
@@ -876,8 +907,11 @@ void VulkanCommandBuffer::Draw(u32 vertexCount, u32 instanceCount) {
     }
     EnsureRecording();
     if (m_cmd == VK_NULL_HANDLE) return;
+    PrepareLightingResources();
     EnsureRenderPass();
+    if (m_bad) return;
     BindDrawState();
+    if (m_bad) return;
     vkCmdDraw(m_cmd, vertexCount, instanceCount, 0, 0);
     m_draws += instanceCount;
     ++m_drawCount;
@@ -890,8 +924,11 @@ void VulkanCommandBuffer::DrawIndexed(u32 indexCount, u32 instanceCount) {
     }
     EnsureRecording();
     if (m_cmd == VK_NULL_HANDLE) return;
+    PrepareLightingResources();
     EnsureRenderPass();
+    if (m_bad) return;
     BindDrawState();
+    if (m_bad) return;
     vkCmdDrawIndexed(m_cmd, indexCount, instanceCount, 0, 0, 0);
     m_draws += instanceCount;
     ++m_drawCount;
@@ -928,7 +965,7 @@ void VulkanCommandBuffer::EnsureRenderPass() {
     }
 
     if (m_framebuffer != VK_NULL_HANDLE) {
-        vkDestroyFramebuffer(m_device->GetVkDevice(), m_framebuffer, nullptr);
+        m_retiredFramebuffers.push_back(m_framebuffer);
         m_framebuffer = VK_NULL_HANDLE;
     }
     // Attachment order must match VulkanDevice::GetRenderPass: colour, depth.
@@ -1006,6 +1043,7 @@ void VulkanCommandBuffer::ClearRenderTarget(IResourceView* view, const Color& co
     EnsureRecording();
     if (m_cmd == VK_NULL_HANDLE) return;
 
+    EndActivePass();
     m_currentColorAttachment = resource;
     m_readbackTargets.push_back(resource);
 
@@ -1057,8 +1095,7 @@ void VulkanCommandBuffer::ClearDepthStencil(IResourceView* view, f32 depth, u32)
     resource->TransitionTo(m_cmd, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                            VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
                            VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-                           VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT,
-                           VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
+                           VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
     resource->SetLayout(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
 
     const ResourceDesc& desc = resource->GetDesc();
@@ -1069,8 +1106,7 @@ void VulkanCommandBuffer::ClearDepthStencil(IResourceView* view, f32 depth, u32)
                                 &value, 1, &range);
 
     resource->TransitionTo(m_cmd, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
-                           VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT,
-                           VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                           VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
                            VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT,
                            VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
     resource->SetLayout(VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
@@ -1131,6 +1167,7 @@ void VulkanCommandBuffer::End() {
 
     vkFreeCommandBuffers(m_device->GetVkDevice(), m_device->GetCommandPool(), 1, &m_cmd);
     m_cmd = VK_NULL_HANDLE;
+    DestroyFramebuffers();
 }
 
 void VulkanCommandBuffer::Transition(IResource* resource, ResourceState, ResourceState target) {
@@ -1341,6 +1378,21 @@ VulkanDevice::VulkanDevice() {
     queueInfo.queueCount = 1;
     queueInfo.pQueuePriorities = &queuePriority;
 
+    // The ImGui backend renders with dynamic rendering; enable it when supported.
+    VkPhysicalDeviceVulkan13Features device13Features{};
+    device13Features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
+    VkPhysicalDeviceProperties properties{};
+    vkGetPhysicalDeviceProperties(m_physical, &properties);
+    if (properties.apiVersion >= VK_API_VERSION_1_3) {
+        VkPhysicalDeviceVulkan13Features queried13Features{};
+        queried13Features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
+        VkPhysicalDeviceFeatures2 features2{};
+        features2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+        features2.pNext = &queried13Features;
+        vkGetPhysicalDeviceFeatures2(m_physical, &features2);
+        device13Features.dynamicRendering = queried13Features.dynamicRendering;
+    }
+
     VkDeviceCreateInfo deviceInfo{};
     deviceInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
     deviceInfo.queueCreateInfoCount = 1;
@@ -1350,6 +1402,7 @@ VulkanDevice::VulkanDevice() {
     deviceInfo.enabledExtensionCount = 1;
     deviceInfo.ppEnabledExtensionNames = deviceExtensions;
 #endif
+    if (device13Features.dynamicRendering == VK_TRUE) deviceInfo.pNext = &device13Features;
     CheckVk("vkCreateDevice", vkCreateDevice(m_physical, &deviceInfo, nullptr, &m_device));
     vkGetDeviceQueue(m_device, m_queueFamily, 0, &m_queue);
 
