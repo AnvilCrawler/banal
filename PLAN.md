@@ -1,202 +1,185 @@
 # banal — Implementation Plan
 
-**Spec:** DESIGN.md (Banal Design Specification v0.2, index)  
-**Branch:** `main` (integrated from `feat/m10-macos-rebased`) · **License:** MIT · **Repo:** AnvilCrawler/banal  
-**Last updated:** 2026-12-31
+**Requirements:** [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md) (takes precedence) · **Design:** [docs/DESIGN.md](docs/DESIGN.md) v0.2, index only · **Development guide:** [AGENTS.md](AGENTS.md)  
+**Branch:** `main` · **License:** MIT · **Repo:** AnvilCrawler/banal  
+**Last updated:** 2027-01-01
 
-This plan maps the phased implementation plan (M0–M17) from the spec to the
-repository. Each milestone has a deliverable, acceptance criteria, and the tests
-that must pass. Status is updated as work completes.
+This plan says what works, what is missing, and the order in which to finish.
+Milestones M0–M17 are the original plan; phases P1–P8 are the remaining work.
 
-## Execution model
+A box is ticked only when the feature works in the shipped programs
+(`banalRuntime`, `banalEditor`), not merely in a headless test.
 
-- Independent milestones run as **parallel subagents** on the fastest coding
-  model available (polystrata/tiel-coder for large units; gpt-oss:20b fallback).
-- Each subagent works in its own branch, builds, tests, and reports results.
-- Milestones with dependencies (renderer↔physics↔audio↔scripting↔editor) are
-  sequenced; independent scaffolds (asset, ecs, physics, audio) are parallelized.
-- All work is committed to an integration branch after green build + tests, then
-  merged to `main` after review/CI.
+## Where the project stands
 
-## Integrated validation (2026-12-31)
+The foundations work: core, assets, ECS, scenes and prefabs, undo/redo, Lua
+sandboxing and hot reload, 110 agent commands, packaging, and Linux CI.
 
-- Null backend: full `ctest` **14/14**; doctest **140 cases / 1679 assertions**.
-  Renderer suite: **7 cases / 97 assertions** (null backend).
-- Vulkan/Lavapipe: full `ctest` **14/14**; doctest **142 cases / 1679 assertions**.
-  Renderer suite: **9 cases / 97 assertions** (Vulkan backend).
-- Coverage: production line **6802/7988 = 85.15%**, function **1310/1551 = 84.46%**,
-  branch **7161/15539 = 46.08%**; gates **80% / 80% / 40%** pass.
-- Coverage runner note: it skips source paths containing `.worktrees`, so run the
-  report from a checkout whose path has no `.worktrees` segment (and set `GCOV`
-  when the toolchain's `gcov` is not already on `PATH`).
-- Runtime/editor separation: `banalRuntime` contains no `banal::editor` symbols.
+**It cannot yet make a playable game.** `banalRuntime` runs three frames, loads
+the packaged scene and exits. It has no window, renderer, physics, audio or
+scripts attached.
 
-## Milestones
+### Validation at `bf68926`
 
-### M0 — Project setup, engine name, repo layout
-- **Spec:** Ch 01, 02
-- **Status:** ✅ done
-- **Deliverable:** `banal` name, CMake layout, `.clang-format`, `.gitignore`
-- **Acceptance:** builds, core tests pass
+| Build | Result |
+|---|---|
+| Linux, null renderer | CI passes |
+| Linux, coverage gates (80% line / 80% function / 40% branch) | CI passes |
+| Linux, Vulkan (Lavapipe) + windowing + ImGui | CI passes; 19/19 `ctest`; validation layers clean in the graphics tests |
+| Windows (MSVC), null renderer | 16/17 locally; the shader test needs `glslang`; no CI |
+| macOS | **Never run**: recent jobs were not given a GitHub Mac runner |
 
-### M1 — Core systems
-- **Spec:** Ch 03 (types, logging, asserts, memory, app/event, time, reflection, serialization)
-- **Status:** ✅ done + tested
-- **Deliverable:** `src/banal/core/` with reflection registry, JSON, time, logging
-- **Acceptance:** `test_core.cpp` green, ctest passes
+## Requirements status
 
-### M2 — Asset system
-- **Spec:** Ch 04 (UUID handles, .meta, managers, importers, cache, pak)
-- **Status:** ✅ done + tested
-- **Deliverable:** `src/banal/asset/` with `AssetHandle`, `AssetMeta`, `AssetManager`, derived-data cache
-- **Acceptance:** asset load/save roundtrip test, `.meta` JSON versioned
+| Requirement | Status |
+|---|---|
+| Static core library; separate editor and runtime | ✅ Done |
+| ECS with authored entities and components | ✅ Done |
+| Lua controls, creates and destroys entities in the update loop | 🟡 Tests and agent play mode only, not exported games |
+| Scripts spawn prefabs | ❌ Missing |
+| miniaudio | 🟡 Engine code exists; no program opens an audio device |
+| GLFW | 🟡 Opens a window for the editor; unused by games |
+| NVRHI | ❌ Missing: custom "NVRHI-style" Vulkan layer |
+| glm | ❌ Missing |
+| glTF import with materials and textures | ❌ Missing |
+| PBR materials | 🟡 Scalar values only, no textures |
+| IBL with HDRIs | ❌ Missing: fixed sky/ground colours |
+| Soft shadow maps | 🟡 One directional map with PCF |
+| SSAO, HDR, tonemapping | 🟡 Basic GTAO, bloom and ACES, seen only through a fixed camera |
+| 3D physics, scriptable | ❌ Missing: stand-in with a floor at y=0, no body-to-body collision |
+| Editor gizmos; components authored in the editor | ❌ Missing: the window lists entities and fields read-only |
+| AI agents can build a game such as Tetris unaided | ❌ Not possible yet |
+| Export a distributable game | 🟡 Packages correctly; the game does not run |
+| Test scene covering every component and the whole script API | ❌ Missing |
+| Hazel code style | ❌ Code does not follow `.clang-format`; CI does not check |
+| `AGENTS.md` and skills | 🟡 Guide added; it describes the target repository. The 11 skills are missing |
+| Windows, macOS and Linux | 🟡 Linux only in CI |
 
-### M3 — ECS + scene
-- **Spec:** Ch 05 (EnTT, 25 components, hierarchy, scene format, prefabs)
-- **Status:** ✅ done + tested
-- **Deliverable:** `src/banal/ecs/` with `Scene`, `Entity`, component registry, scene JSON
-- **Acceptance:** entity create/destroy, scene save/load roundtrip, deterministic update order
+## Original milestones, corrected
 
-### M4 — Renderer
-- **Spec:** Ch 06 (NVRHI/Vulkan, forward+, IBL, shadows, GTAO, HDR)
-- **Status:** ✅ headless acceptance complete + tested: device, command buffer, resources/views, shader compilation,
-  graphics pipeline, material descriptors, draw execution, and CPU-vs-GPU golden comparisons. Advanced
-  forward+, IBL, shadow, GTAO and HDR algorithms are deferred follow-ons beyond the headless milestones.
-- **Deliverable:** `src/banal/renderer/` with NVRHI-style device, command buffer, resources/views, fixed pass list, null backend, and real Vulkan device path
-- **Acceptance:** ✅ headless Lavapipe render test and golden frame comparison
-- **Note:** The renderer validation uses the rootless `open_terminal` host: source `~/dev-env.sh` for GCC 14.2.0,
-  CMake 3.31.6, Ninja 1.12.1, Vulkan SDK 1.4.370.0, and Mesa Lavapipe. The real Vulkan backend implements the same
-  `IDevice`/`ICommandBuffer`/`IResource`/`IResourceView` interfaces and is selected behind `BS_RENDERER_VULKAN`.
+| Milestone | Status | Correction |
+|---|---|---|
+| M0 Setup, M1 Core, M2 Assets, M3 ECS | ✅ | Only text, JSON, prefab and raw binary importers exist (P6) |
+| M4 Renderer | 🟡 | Headless backends work; not NVRHI; does not draw ECS scenes (P2, P3) |
+| M5 Physics | ❌ | Was marked done. Jolt is not in the project (P5) |
+| M6 Audio | 🟡 | Tested on the null device only (P3) |
+| M7 Scripting | 🟡 | No input, physics, audio or prefab functions (P3, P5) |
+| M8 Editor | 🟡 | Command surface complete; UI is M14b |
+| M9 Agent control | 🟡 | 110 commands work over MCP stdio, but no program hosts the HTTP server `banalctl` needs; screenshots plot one dot per entity (P4) |
+| M10 Export | 🟡 | Packaging works; the exported runtime is a smoke test (P3) |
+| M11 Testing | 🟡 | No all-features scene (P3 onward) |
+| M12 Code style | ❌ | Was marked done. Not applied or enforced; `.gitattributes` missing (P1) |
+| M13 AGENTS.md + skills | 🟡 | Was marked done without either. The guide is now added; the skills do not exist (P1) |
+| M14–M17 Documents | 🟡 | Written; README, INDEX and DecisionsAndRationale are out of date (P1) |
 
-### M5 — Physics
-- **Spec:** Ch 07 (Jolt, components, ECS sync, character controller, queries)
-- **Status:** ✅ done + tested
-- **Deliverable:** `src/banal/physics/` with Jolt world, `Transform`+`RigidBody`+`Collider` sync
-- **Acceptance:** fixed 60 Hz step, deterministic simulation, contact callbacks
+The old plan reused the numbers M12–M15 for follow-on work. They are M12b–M15b here:
 
-### M6 — Audio
-- **Spec:** Ch 08 (miniaudio, engine, VFS, sources, listener, groups, one-shot pool)
-- **Status:** ✅ done + tested
-- **Deliverable:** `src/banal/audio/` with `ma_engine` hook, null backend for tests
-- **Acceptance:** source play/stop, listener position, group mix
+| Follow-on | Status | Left to do |
+|---|---|---|
+| M12b Lighting | 🟡 | Shadow, multi-light PBR, GTAO and HDR passes exist; the rest is P6 |
+| M13b Windowing | 🟡 | Swapchain is a headless one-frame test; no resize; runtime opens no window (P3) |
+| M14b Editor UI | 🟡 | One read-only window; no console or asset panels, no docking (P7) |
+| M15b Apple CI | ❌ | Workflow exists; no successful run yet (P8) |
 
-### M7 — Scripting
-- **Spec:** Ch 09 (Lua 5.4 + sol2, class-table per entity, sandbox, hot reload)
-- **Status:** ✅ done + tested
-- **Deliverable:** `src/banal/scripting/` with Lua state, API bindings, coverage gate
-- **Acceptance:** script runs, hot reload preserves state, API coverage ≥ 90%
+## Remaining work
 
-### M8 — Editor
-- **Spec:** Ch 10 (ImGui, undo, play mode) + Ch 20 (UI/UX design tokens)
-- **Status:** ✅ headless command/play-mode surface complete + tested; interactive ImGui UI remains
-- **Deliverable:** `src/banal/editor/` with `EditorCommand`, bounded transaction history, selection,
-  hierarchy/inspector/console view models, `SceneEditor` facade, and `PlayModeController` play mode on a scene copy
-- **Acceptance:** ✅ 27 editor cases / 216 assertions; undo/redo, redo invalidation on a new command,
-  bounded history, play-mode isolation, typed errors and meaningful console logging
+Do the phases in order. Each ends with all tests green on every CI platform,
+validation layers clean, and its features added to the all-features scene.
 
-### M9 — Agent control
-- **Spec:** Ch 11 (JSON-RPC 2.0, localhost HTTP, banalctl, MCP, 110 commands)
-- **Status:** ✅ done + tested (110/110 default commands)
-- **Deliverable:** `src/banal/rpc/` with JSON-RPC server, CLI, MCP stdio and the 110 default command families
-- **Acceptance:** ✅ 33 RPC cases / 482 assertions; command registry, authentication, batching, MCP tool listing,
-  `commands.list`, CLI listing and headless execution
+### P1 — Groundwork
+- [x] Add `AGENTS.md`
+- [ ] Add the spec chapters under `Docs/design/`
+- [ ] Move the source to the `AGENTS.md` layout (`Banal/`, `Editor/`, `Runtime/`,
+      `Tools/`, `Tests/`, `Docs/`), with the matching program names
+- [ ] Reformat to Hazel style; check `.clang-format`; enforce it in CI
+- [ ] `CMakePresets.json`: debug, release, dist and asan, with warnings as errors
+- [ ] `Tools/`: `run_all_tests`, `check_includes`, `update_goldens`, `ci/versions.env`
+- [ ] Vulkan validation on in Debug, with any message failing the tests
+- [ ] Write the 11 skills in `.claude/skills/`, and `.gitattributes`
+- [ ] Replace the custom math types with glm
+- [ ] Add Windows CI
+- [ ] Bring README, INDEX, OpenQuestions, testing.md and DecisionsAndRationale up to date
 
-### M10 — Export & packaging
-- **Spec:** Ch 12 (validate → collect → cook → pak → platform layout → smoke test)
-- **Status:** ✅ Linux export complete and validated; headless macOS `.app` layout validated; Apple runtime/MoltenVK CI remains
-- **Deliverable:** `banalExport`, deterministic zstd/plain `.bpak`, manifest/run scripts, copied `banalRuntime`, and macOS bundle layout export
-- **Acceptance:** ✅ one-command export, deterministic archive/manifest, `.bpak` round-trip, Linux runtime smoke test, and macOS bundle structure checks
+**Done when:** CI fails on a style violation, and a new agent can build, test and
+contribute using `AGENTS.md` alone, with its temporary note deleted.
 
-### M11 — Testing strategy, CI, goldens, coverage gates
-- **Spec:** Ch 13 (doctest, 5 test layers, FeatureTest, coverage gates, CI)
-- **Status:** ✅ done + tested
-- **Deliverable:** doctest test layers, FeatureTest project, CI workflow, coverage gates and golden images
-- **Acceptance:** ✅ `ctest` 14/14 in null and Vulkan configurations, feature suite, runtime symbol isolation,
-  and production coverage gates
+### P2 — NVRHI
+- [ ] Add NVRHI, pinned to a commit, with its Vulkan backend
+- [ ] Move the device, pipelines, bindings and existing passes onto it
+- [ ] Convert the GLSL shaders to HLSL, built with ShaderMake and DXC
+- [ ] Keep the null backend for headless tests
 
-### M12 — Code style
-- **Spec:** Ch 14 (.clang-format, .clang-tidy, .editorconfig, .gitattributes, .gitignore)
-- **Status:** ✅ done
-- **Deliverable:** style config, clang-tidy rules
-- **Acceptance:** clang-format clean, clang-tidy clean
+**Done when:** existing goldens match within a documented tolerance and the custom
+Vulkan layer is gone.
 
-### M13 — AGENTS.md + skills
-- **Spec:** Ch 15 (AGENTS.md, dev skills)
-- **Status:** ✅ done
-- **Deliverable:** AGENTS.md, SKILL.md files
-- **Acceptance:** AGENTS.md followed, skills load
+### P3 — Playable runtime
+- [ ] Window with swapchain, resize and a real game loop in `banalRuntime`
+- [ ] Draw ECS scenes through their own cameras, meshes, materials and lights
+- [ ] Keyboard, mouse and gamepad input, with Lua functions
+- [ ] Run scripts, physics and audio on a real device in the runtime
+- [ ] Lua functions for audio and for spawning prefabs
+- [ ] Sprites and text
+- [ ] Start the all-features test scene
 
-### M14 — Phased plan (this file)
-- **Spec:** Ch 16 (M0–M17 detailed tasks)
-- **Status:** ✅ maintained
-- **Deliverable:** this plan, updated per milestone
+**Done when:** an exported game opens a window, responds to input, plays sound and
+runs until closed.
 
-### M15 — Open questions
-- **Spec:** Ch 17 (open questions with defaults)
-- **Status:** ✅ documented (`docs/OpenQuestions.md`)
-- **Deliverable:** `docs/OpenQuestions.md`
-- **Acceptance:** all open questions and implied risks recorded with owner, recommended default, rationale, status, and spec reference
+### P4 — Tetris milestone
+- [ ] Host the agent server in `banalEditor`, including headless
+- [ ] Screenshots rendered by the real renderer
+- [ ] `BanalCTL` subcommands: start, stop, screenshot, logs, test and call
+- [ ] An AI agent builds, tests and exports Tetris using only the engine's tools
 
-### M16 — Glossary
-- **Spec:** Ch 18 (engine terms, alphabetical)
-- **Status:** ✅ documented (`docs/Glossary.md`)
-- **Deliverable:** `docs/Glossary.md`
-- **Acceptance:** every required engine term defined alphabetically with implementation/spec reference
+**Done when:** the exported Tetris is playable and no step needed a human.
 
-### M17 — Decisions & rationale
-- **Spec:** Ch 19 (decisions, alternatives, reasons, consequences)
-- **Status:** ✅ documented (`docs/DecisionsAndRationale.md`)
-- **Deliverable:** `docs/DecisionsAndRationale.md`
-- **Acceptance:** significant decisions expanded with alternatives, reasons, consequences, implementation location, and current status
+### P5 — Physics
+- [ ] Jolt behind the existing physics interface, at a fixed 60 Hz
+- [ ] Box, sphere, capsule and mesh shapes; rotation, layers, joints and triggers
+- [ ] Contact events and the character controller
+- [ ] Lua functions for forces, velocity, queries and contacts
 
-## Next up
+**Done when:** stacking, joint, trigger and character tests pass deterministically.
 
-The integrated branch has completed the headless acceptance criteria for M0–M11.
-The follow-on deferred work is now planned as M12–M15:
+### P6 — Assets and rendering
+- [ ] Import glTF meshes, materials and textures, plus fonts
+- [ ] Texture maps in PBR materials, including normal maps
+- [ ] IBL from Poly Haven HDRIs
+- [ ] Cascaded soft shadows, spot lights and point-light shadows
+- [ ] Clustered lights (the limit is 8 today), auto exposure and FXAA
 
-### M12 — Full lighting stack
-- **Spec:** Ch 06 (forward+, IBL, shadows, GTAO, HDR)
-- **Status:** 📋 planned
-- **Deliverable:** additional passes on the fixed pass list — directional shadow
-  depth pass with PCF, forward+ cluster-less multi-light PBR (Cook-Torrance) main
-  pass, HDR RGBA16F target, analytic-sky IBL (split-sum approximation), GTAO
-  ambient occlusion, and ACES tonemap + bloom composite pass. All shaders stay on
-  the runtime GLSL→SPIR-V compile path.
-- **Acceptance:** deterministic scene-level goldens (Lavapipe) at test resolution
-  plus null-backend feature checks; full existing suite stays green on both builds.
+**Done when:** a glTF scene lit by an HDRI matches its golden image.
 
-### M13 — Windowing & swapchain
-- **Spec:** Ch 06 (NVRHI-adjacent window/swapchain), Ch 21 (platform)
-- **Status:** 📋 planned
-- **Deliverable:** `IWindow` abstraction with a GLFW/X11 backend and a null stub,
-  Vulkan swapchain creation/resize/present in the Vulkan device under
-  `BS_RENDERER_WINDOWING`, and `banalRuntime` opening a window when one is
-  available.
-- **Acceptance:** headless-under-Xvfb test creates window + swapchain on Lavapipe,
-  renders and presents a frame, golden readback matches; windowless CI unchanged.
+### P7 — Editor
+- [ ] Docked 3D viewport with move, rotate and scale gizmos
+- [ ] Editable inspector, hierarchy, console and asset browser
+- [ ] Play controls, and undo for every edit
+- [ ] Design tokens, icons and scaling (spec chapter 20)
 
-### M14 — Interactive editor UI
-- **Spec:** Ch 10 (ImGui docking/hierarchy/inspector/console), Ch 20 (UI/UX tokens)
-- **Status:** 📋 planned
-- **Deliverable:** Dear ImGui vendored, `banal::ui` inside the editor drawing
-  hierarchy/inspector/console/asset-browser windows from the existing view models;
-  ImGui draw lists rendered through banal's own renderer; `banalEditor` gains a
-  windowed mode (M13) while the headless command surface remains the test path.
-- **Acceptance:** headless ImGui frame build (NewFrame→Render→ImDrawData) matches
-  view-model state in tests; windowed editor smoke test under Xvfb; runtime keeps
-  zero editor/UI symbols.
+**Done when:** a person can build and export a small game in the editor.
 
-### M15 — Apple runtime CI
-- **Spec:** Ch 21 (platform support / CI)
-- **Status:** 📋 planned
-- **Deliverable:** GitHub Actions `macos-14` workflow: build, ctest,
-  `banalExport --platform macos`, then execute the generated `.app` binary
-  headless (3-frame smoke) as real Apple-runtime verification.
-- **Acceptance:** green workflow run on `main` with the bundle launched on
-  arm64 macOS.
+### P8 — Release
+- [ ] A successful macOS run with MoltenVK, and GPU test machines
+- [ ] Dist build without editor or agent server code; today it only disables asserts
+- [ ] Always include zstd; today it is used only if installed
+- [ ] Graphics tests fail, not pass, when no Vulkan driver is found
+- [ ] Code signing for exported games
+- [ ] All-features scene covers every component and the whole script API
 
-Integration order: M15 first (independent), M12 before M13 in the renderer,
-M14 lands on top of M13's window for its windowed mode.
+**Done when:** exported games run on clean Windows, macOS and Ubuntu 24+ machines.
+
+## Open decisions (owner)
+
+| Decision | Recommendation |
+|---|---|
+| The spec chapters that DESIGN.md and AGENTS.md cite are not in the repo | Add them under `Docs/design/`; until then REQUIREMENTS.md, DESIGN.md and AGENTS.md are the spec |
+| Q2–Q6 in `docs/OpenQuestions.md` | Defaults recorded there |
+
+## Working rules
+
+- Follow `AGENTS.md`, including its checks before every commit.
+- Work on a branch and merge to `main` once it is green. CI runs on `main`,
+  `feat/**` and pull requests into `main`.
+- Update this file in the same change that alters a status.
 
 ## Progress log
 
@@ -220,6 +203,8 @@ M14 lands on top of M13's window for its windowed mode.
 | 2026-12-31 | M11 | ✅ full testing strategy — doctest v2.4.11, 14 ctest targets, FeatureTest, null/Vulkan goldens, coverage gates and GitHub Actions. Full validation: 140 cases / 1679 assertions null; 142 cases / 1679 assertions Vulkan. |
 | 2026-12-31 | M15–M17 | ✅ documentation deliverables recorded: `docs/OpenQuestions.md`, `docs/Glossary.md`, and `docs/DecisionsAndRationale.md`; `docs/INDEX.md` and roadmap statuses synchronized. |
 | 2026-12-31 | Docs | ✅ `README.md` synchronized with the integrated M0–M11 status: null backend **14/14** ctest, **140 cases / 1679 assertions**; partial renderer/editor/export and platform-CI boundaries made explicit. |
+| 2027-01-01 | Review fixes | ✅ Watchdog escapes, export data loss, Windows build and invalid Vulkan usage fixed; the Lavapipe CI job passes. Commits 673df2d, ddc0515, bf68926. |
+| 2027-01-01 | Plan | Statuses corrected against REQUIREMENTS.md and the code; M5, M12 and M13 were wrongly marked done. Entries above record what was claimed at the time. |
 
 ## Development environment
 
@@ -231,11 +216,3 @@ M14 lands on top of M13's window for its windowed mode.
   - Null: configure/build `build-null` with `-DBS_RENDERER_VULKAN=OFF`, then run `ctest`.
   - Vulkan: configure/build `build-vulkan` with `-DBS_RENDERER_VULKAN=ON`, then run `ctest`.
   - Coverage: `./scripts/coverage.sh build-coverage`.
-
-## Push status
-
-`integrate/banal-validation` contained the validated M4, M8, M10 and M11 stack.
-It was pushed to `origin/feat/m10-macos-rebased` at `bde949f`, then merged into
-`main` with merge commit `a4739e1`. The merge commit was revalidated with null
-`ctest` 14/14, Vulkan/Lavapipe `ctest` 14/14, coverage gates passing, and an
-editor-free `banalRuntime`.
