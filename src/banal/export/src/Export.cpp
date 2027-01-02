@@ -437,10 +437,20 @@ class DestinationSwap {
     DestinationSwap& operator=(const DestinationSwap&) = delete;
 
     ~DestinationSwap() {
-        if (!committed_ && !backup_.empty()) {
-            std::error_code ec;
+        if (committed_) return;
+        std::error_code ec;
+        if (!backup_.empty()) {
             fs::remove_all(target_, ec);         // drop the failed attempt
             fs::rename(backup_, target_, ec);    // put the old build back
+        } else if (!target_.empty()) {
+            // First export, so there is nothing to restore: the folder at
+            // target_ can only be this attempt's half-written output. The
+            // earlier behaviour left it in place, and unless the failure
+            // happened after the manifest was written the wreckage no longer
+            // looked like a previous export, so the retry's safety guard
+            // refused to touch it - a failed first export blocked every
+            // retry until manual cleanup (external review round 4).
+            fs::remove_all(target_, ec);
         }
     }
 

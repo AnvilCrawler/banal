@@ -330,3 +330,44 @@ BS_TEST_CASE(foreign_manifest_folder_is_never_wiped) {
     // entries (export_runtime_smoke) read after this binary finishes.
     fs::remove_all(outDir);
 }
+
+
+BS_TEST_CASE(failed_first_export_leaves_nothing_behind) {
+    const fs::path root{BANAL_EXPORT_TEST_PROJECT_DIR};
+    const fs::path projectDir = root / "project";
+    MakeProject(projectDir);
+    const fs::path outDir = root / "out-first-fail";
+    fs::remove_all(outDir);
+
+    ExportOptions options;
+    options.projectDir = projectDir.generic_string();
+    options.outputDir = outDir.generic_string();
+    options.gameName = "ExportGame";
+    options.platform = Platform::MacOS;
+    options.runtimePath = (root / "does-not-exist").generic_string();
+
+    // First export into a virgin destination, failing late (after the pak and
+    // bundle skeleton were written).
+    const ExportResult first = ExportProject(options);
+    BS_CHECK(!first.ok);
+    const fs::path bundle = outDir / "ExportGame.app";
+    // The half-written attempt must be gone entirely: an earlier behaviour
+    // left it in place, and the retry's safety guard then refused to replace
+    // wreckage that no longer looked like an export (external review r4).
+    std::error_code ec;
+    BS_CHECK(!fs::exists(bundle, ec));
+    if (fs::exists(outDir, ec)) {
+        for (auto& entry : fs::directory_iterator(outDir)) {
+            BS_CHECK(entry.path().filename().string().find("ExportGame") == std::string::npos);
+        }
+    }
+
+    // The retry with a good runtime succeeds with no manual cleanup.
+    const fs::path runtime = root / "fake-runtime";
+    WriteFile(runtime, "#!/bin/sh\nexit 0\n");
+    options.runtimePath = runtime.generic_string();
+    const ExportResult second = ExportProject(options);
+    BS_CHECK(second.ok);
+    BS_CHECK(fs::exists(bundle / "Contents" / "Resources" / "game.manifest.json"));
+    fs::remove_all(outDir);
+}
