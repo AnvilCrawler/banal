@@ -101,14 +101,14 @@ jobs:
 
       - name: Run all tests
         env:
-        
+          VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+          VK_DRIVER_FILES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+        run: ctest --test-dir build --output-on-failure
+
       - name: Upload test log on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: ctest-log
           path: build/Testing/Temporary/LastTest.log
-          VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
-          VK_DRIVER_FILES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
-        run: ctest --test-dir build --output-on-failure
 
