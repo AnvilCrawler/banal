@@ -23,6 +23,7 @@
 
 #include <lua.hpp>
 
+#include <chrono>
 #include <functional>
 #include <string>
 #include <unordered_map>
@@ -72,6 +73,14 @@ public:
     // Generous enough for a heavy script frame, small enough that a `while true`
     // loop dies in a few milliseconds instead of hanging the frame.
     static constexpr i64 kDefaultWatchdogBudget = 2'000'000;
+    // Wall-clock backstop per armed call (seconds). The instruction budget
+    // cannot bound time when each instruction is expensive (the C-stack
+    // overflow storm of pcall-recursion burned its full budget in tens of
+    // seconds) or when no instructions run at all, and stock Lua disables
+    // hooks inside GC finalizers - an external review watched both shapes
+    // hang for 25+ s at the default budget. No legitimate frame takes
+    // anywhere near this.
+    static constexpr double kDefaultWatchdogSeconds = 0.25;
     // The count hook runs every kWatchdogGranularity instructions, so the
     // budget is charged in that unit (and overshoots by at most one unit).
     static constexpr i64 kWatchdogGranularity = 1000;
@@ -117,8 +126,15 @@ public:
     // Arming is per call: ScriptSystem arms before every entry point, so idle
     // engine-side Lua (chunk loading, coverage read-out) is never limited.
     void SetWatchdogBudget(i64 steps) { m_WatchdogBudget = steps < 0 ? 0 : steps; }
+    void SetWatchdogSeconds(double seconds) { m_WatchdogSeconds = seconds <= 0.0 ? 0.0 : seconds; }
     i64 GetWatchdogBudget() const { return m_WatchdogBudget; }
-    void ArmWatchdog();
+    // Arms the watchdog for one script call. `state` is the Lua state that
+    // will actually run the script — the driver coroutine when a behaviour
+    // update runs, the main state otherwise. lua_sethook is per-state and a
+    // coroutine only inherits the hook at creation, so coroutines are re-armed
+    // on every call: that resets hook mask and counter even if a previous
+    // frame left the coroutine's hook state corrupted.
+    void ArmWatchdog(lua_State* state);
     void DisarmWatchdog() { m_WatchdogArmed = false; }
     i64 GetWatchdogSteps() const { return m_WatchdogSteps; }
 
@@ -213,6 +229,8 @@ private:
     u64 m_FrameCount = 0;
 
     i64 m_WatchdogBudget = kDefaultWatchdogBudget;
+    double m_WatchdogSeconds = kDefaultWatchdogSeconds;
+    std::chrono::steady_clock::time_point m_WatchdogDeadline{};
     i64 m_WatchdogSteps = 0;
     bool m_WatchdogArmed = false;
 

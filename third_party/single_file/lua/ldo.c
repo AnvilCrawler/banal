@@ -328,7 +328,15 @@ void luaD_inctop (lua_State *L) {
 void luaD_hook (lua_State *L, int event, int line,
                               int ftransfer, int ntransfer) {
   lua_Hook hook = L->hook;
-  if (hook && L->allowhook) {  /* make sure there is a hook */
+  /* banal patch: COUNT events fire even with allowhook cleared. Stock Lua
+   * clears allowhook while it runs a message handler or unwinds, so a script
+   * that traps an error and loops in the handler (xpcall/pcall + looping
+   * msgh) ran with the instruction hook silently skipped (external review
+   * round 4: looping xpcall handler hung at the default budget). Only COUNT
+   * bypasses: the hook body is re-entrant-safe for instruction counting,
+   * and a budget throw from here escapes the handler loop through the same
+   * protected call that caught the original error. */
+  if (hook && (L->allowhook || event == LUA_HOOKCOUNT)) {  /* hook gate */
     int mask = CIST_HOOKED;
     CallInfo *ci = L->ci;
     ptrdiff_t top = savestack(L, L->top.p);  /* preserve original 'top' */
@@ -838,6 +846,10 @@ LUA_API int lua_resume (lua_State *L, lua_State *from, int nargs,
                                       int *nresults) {
   int status;
   lua_lock(L);
+  /* banal patch: allowhook is restored per unprotect path, but a coroutine
+   * parked mid-hook or mid-handler can carry allowhook==0 across resumes;
+   * no hook can be running here, so re-allowing is safe. */
+  L->allowhook = 1;
   if (L->status == LUA_OK) {  /* may be starting a coroutine */
     if (L->ci != &L->base_ci)  /* not in base level? */
       return resume_error(L, "cannot resume non-suspended coroutine", nargs);

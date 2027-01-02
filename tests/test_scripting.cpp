@@ -529,6 +529,131 @@ BS_TEST_CASE(scripting_coroutine_wait_parks_an_entity) {
                       "main_state.lua", error));
 }
 
+// --- watchdog at the real (default) budget -----------------------------------
+//
+// Every shape above re-runs with SetWatchdogBudget(50000), a budget the
+// production engine never uses. Each default-budget shape was reproduced
+// hanging at the shipped 2,000,000-step budget long after the 50k tests went
+// green (external review, round 4): a test tuned below the default cannot
+// prove the shipped configuration is safe. If a shape regresses, these tests
+// hang and ctest times them out.
+
+BS_TEST_CASE(scripting_watchdog_default_budget_recursion) {
+    Runtime runtime;
+    const fs::path path = WriteScript(
+        "wd_def_pcall_recursion.lua",
+        "local Class = { frames = 0 }\n"
+        "function Class.update(self, dt)\n"
+        "    self.frames = self.frames + 1\n"
+        "    if self.frames == 1 then\n"
+        "        local f; f = function() pcall(f) pcall(f) end\n"
+        "        pcall(f)\n"
+        "    end\n"
+        "end\n"
+        "return Class\n");
+    const ecs::Entity entity = runtime.scene.CreateEntity("runner");
+    runtime.scene.AddComponent<ecs::Transform>(entity);
+    runtime.scene.AddComponent<ecs::ScriptComponent>(entity).scriptPath = path.string();
+    // Frame errors are per-frame: poll as the run unfolds.
+    bool reported = false;
+    for (int frame = 0; frame < 4 && !reported; ++frame) {
+        runtime.Tick();
+        reported = runtime.FrameErrorContains("watchdog");
+    }
+    BS_CHECK(reported);
+}
+
+BS_TEST_CASE(scripting_watchdog_default_budget_xpcall_body_and_handler) {
+    Runtime runtime;
+    const fs::path path = WriteScript(
+        "wd_def_xpcall.lua",
+        "local Class = { frames = 0 }\n"
+        "function Class.update(self, dt)\n"
+        "    self.frames = self.frames + 1\n"
+        "    if self.frames == 1 then\n"
+        "        xpcall(function() while true do end end,\n"
+        "               function(err) local x = 0 while true do x = x + 1 end end)\n"
+        "    end\n"
+        "end\n"
+        "return Class\n");
+    const ecs::Entity entity = runtime.scene.CreateEntity("runner");
+    runtime.scene.AddComponent<ecs::Transform>(entity);
+    runtime.scene.AddComponent<ecs::ScriptComponent>(entity).scriptPath = path.string();
+    // Frame errors are per-frame: poll as the run unfolds.
+    bool reported = false;
+    for (int frame = 0; frame < 4 && !reported; ++frame) {
+        runtime.Tick();
+        reported = runtime.FrameErrorContains("watchdog");
+    }
+    BS_CHECK(reported);
+}
+
+// One call is the shape an instruction counter cannot see: string.find with a
+// nested quantifier is a single C call that backtracks exponentially, so no
+// budget setting stops it. The engine rejects that pattern class up front
+// instead of pretending the counter would eventually catch it.
+BS_TEST_CASE(scripting_watchdog_rejects_uncatchable_slow_match) {
+    Runtime runtime;
+    const fs::path path = WriteScript(
+        "wd_def_slow_match.lua",
+        "local Class = { frames = 0 }\n"
+        "function Class.update(self, dt)\n"
+        "    self.frames = self.frames + 1\n"
+        "    if self.frames == 1 then\n"
+        "        local s = string.rep('a', 64) .. 'b'\n"
+        "        local a, b = string.find(s, '^(a+)+$')\n"
+        "        self.found = a\n"
+        "    end\n"
+        "end\n"
+        "return Class\n");
+    const ecs::Entity entity = runtime.scene.CreateEntity("runner");
+    runtime.scene.AddComponent<ecs::Transform>(entity);
+    runtime.scene.AddComponent<ecs::ScriptComponent>(entity).scriptPath = path.string();
+    // Frame errors are per-frame: poll as the run unfolds (the fault only
+    // happens on the first frame, guarded by self.frames == 1).
+    bool reported = false;
+    for (int frame = 0; frame < 4 && !reported; ++frame) {
+        runtime.Tick();
+        reported = runtime.FrameErrorContains("rejected string pattern");
+    }
+    BS_CHECK(reported);
+}
+
+// A finalizer is the other blind spot by construction: the stock VM turns
+// debug hooks off while __gc runs, so a looping cleanup function is invisible
+// to any in-VM watchdog. The banal patch keeps the hook on; the finalizer
+// runs protected, so the watchdog throw abandons that one finalizer with the
+// standard '__gc' warning instead of hanging the machine.
+BS_TEST_CASE(scripting_watchdog_stops_looping_finalizer) {
+    Runtime runtime;
+    lua_State* L = runtime.system->GetEngine().GetState();
+    lua_newuserdata(L, 8);  // an object with a finalizer that never returns
+    luaL_newmetatable(L, "banal.test.finalizer");  // pushes existing or new
+    const int meta = lua_gettop(L);  // metatable on top, userdata below it
+    // The finalizer is a *Lua* function: a C loop in __gc would be outside
+    // the reach of any in-VM watchdog, so it would prove nothing here.
+    luaL_loadstring(L, "while true do end");
+    lua_setfield(L, meta, "__gc");
+    lua_setmetatable(L, meta - 1);
+    lua_pop(L, 1);  // drop the only reference: the next collection finalizes it
+
+    const fs::path path = WriteScript(
+        "wd_def_gc.lua",
+        "local Class = { frames = 0 }\n"
+        "function Class.update(self, dt)\n"
+        "    self.frames = self.frames + 1\n"
+        "    collectgarbage('collect')\n"
+        "end\n"
+        "return Class\n");
+    const ecs::Entity entity = runtime.scene.CreateEntity("runner");
+    runtime.scene.AddComponent<ecs::Transform>(entity);
+    runtime.scene.AddComponent<ecs::ScriptComponent>(entity).scriptPath = path.string();
+    // Reaching frame 3 is the assertion: without the patch the first frame
+    // never returns at all.
+    for (int frame = 0; frame < 3; ++frame) runtime.Tick();
+    BS_CHECK(runtime.FieldInt(entity, "frames", -1) >= 3);
+}
+
 // --- hot reload preserving state -------------------------------------------
 
 BS_TEST_CASE(scripting_hot_reload_preserves_state) {
